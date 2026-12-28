@@ -484,12 +484,9 @@ export function parseAdminTemplateIntent(rawText: string): AdminChatIntent | nul
   const isDuck = /(اردک|utya|duck)/iu.test(text);
   if (isDuck) {
     let extracted = "";
-    const mColor = text.match(/رنگ\s+([^
-،,.()]+?)(?:\s+اردک|\s+اضافه|\s+بذار|\s+کن|$)/u);
-    const mColon = text.match(/[:：\-–]\s*([^
-،,.()]+)/u);
-    const mAfterDuck = text.match(/قالب\s+اردک\s+([^
-،,.()]+)/u);
+    const mColor = text.match(/رنگ\s+([^\r\n،,.()]+?)(?:\s+اردک|\s+اضافه|\s+بذار|\s+کن|$)/u);
+    const mColon = text.match(/[:：\-–]\s*([^\r\n،,.()]+)/u);
+    const mAfterDuck = text.match(/قالب\s+اردک\s+([^\r\n،,.()]+)/u);
     if (mColor && mColor[1]) extracted = mColor[1].trim();
     else if (mColon && mColon[1]) extracted = mColon[1].trim();
     else if (mAfterDuck && mAfterDuck[1]) extracted = mAfterDuck[1].trim();
@@ -506,8 +503,7 @@ export function parseAdminTemplateIntent(rawText: string): AdminChatIntent | nul
 
   const hasGeneralAdd = /(اضافه\s*کن|افزودن|ثبت\s*کن|ذخیره\s*کن|برای\s*همه).*(قالب|تم)|(قالب|تم).*(اضافه|برای\s*همه)/u.test(text);
   if (hasGeneralAdd) {
-    const colonMatch = text.match(/[:：]\s*([^
-]+)/u);
+    const colonMatch = text.match(/[:：]\s*([^\r\n]+)/u);
     const raw = (colonMatch ? colonMatch[1] : text
       .replace(/\(.*?\)/g, " ")
       .replace(/(این|استیکر|رو|را|اضافه|افزودن|ثبت|ذخیره|کن|به|قالب(?:‌ها|ها)?|تم(?:‌ها|ها)?|برای|همه|عمومی)/gu, " ")

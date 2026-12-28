@@ -303,7 +303,7 @@ export async function setTelegramWebhook(
 ): Promise<boolean> {
   const body: Record<string, unknown> = {
     url: params.url,
-    allowed_updates: ["message"],
+    allowed_updates: ["message", "inline_query"],
     drop_pending_updates: true,
   };
   if (params.secretToken) body.secret_token = params.secretToken;
@@ -359,4 +359,27 @@ export async function sendTgsDocument(
   }
   await callTelegramApi(botToken, "sendDocument", fd, fetchImpl);
   return true;
+}
+
+
+export async function answerInlineQuery(
+  botToken: string,
+  params: {
+    inlineQueryId: string;
+    results: Array<Record<string, unknown>>;
+    cacheTime?: number;
+  },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  return callTelegramApi<boolean>(
+    botToken,
+    "answerInlineQuery",
+    {
+      inline_query_id: params.inlineQueryId,
+      results: params.results,
+      cache_time: params.cacheTime ?? 30,
+      is_personal: false,
+    },
+    fetchImpl
+  );
 }

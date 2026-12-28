@@ -147,7 +147,7 @@ describe("HTTP API & Webhook routes", () => {
       if (url.endsWith("/getWebhookInfo")) {
         return new Response(JSON.stringify({ ok: true, result: { url: `${TEST_ENV.PUBLIC_API_URL}/webhook`, pending_update_count: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton") || url.endsWith("/sendDocument")) {
+      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton") || url.endsWith("/sendDocument") || url.endsWith("/answerInlineQuery")) {
         return new Response(JSON.stringify({ ok: true, result: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -315,6 +315,59 @@ describe("HTTP API & Webhook routes", () => {
     const docHookJson = (await docHook.json()) as { ok: boolean; handled: string };
     expect(docHookJson.ok).toBe(true);
     expect(docHookJson.handled).toBe("single_tgs_file");
+
+    const inlineHook = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "super-secret-hook",
+        },
+        body: JSON.stringify({
+          update_id: 4,
+          inline_query: {
+            id: "iq_101",
+            from: { id: 555001, first_name: "Taha" },
+            query: "https://t.me/addstickers/UtyaDuck",
+            offset: "",
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(inlineHook.status).toBe(200);
+    const inlineJson = (await inlineHook.json()) as { ok: boolean; handled: string; count: number };
+    expect(inlineJson.ok).toBe(true);
+    expect(inlineJson.handled).toBe("inline_query");
+    expect(inlineJson.count).toBe(2);
+    expect(calls.some((u) => u.endsWith("/answerInlineQuery"))).toBe(true);
+
+    const deepStart = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "super-secret-hook",
+        },
+        body: JSON.stringify({
+          update_id: 5,
+          message: {
+            message_id: 12,
+            chat: { id: 555001, type: "private" },
+            text: "/start pack_UtyaDuck",
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(deepStart.status).toBe(200);
+    const deepJson = (await deepStart.json()) as { ok: boolean; handled: string; set_name: string };
+    expect(deepJson.ok).toBe(true);
+    expect(deepJson.handled).toBe("pack");
+    expect(deepJson.set_name).toBe("UtyaDuck");
+
 
 
   });

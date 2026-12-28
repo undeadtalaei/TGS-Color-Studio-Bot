@@ -5,6 +5,7 @@ import type { AppEnv, TelegramUpdate, VerifiedInitData } from "./types.js";
 import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-auth.js";
 import {
   addStickerToSet,
+  answerInlineQuery,
   buildUniqueSetName,
   createNewStickerSet,
   escapeHtml,
@@ -112,7 +113,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.1.0",
+      version: "1.2.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -191,38 +192,90 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "Invalid JSON update" }, 400);
     }
 
+    const reqOrigin = new URL(c.req.url).origin;
+    const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
+    const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
+
+    if (update.inline_query?.id) {
+      const iq = update.inline_query;
+      const q = (iq.query || "").trim();
+      try {
+        const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
+        const results: Array<Record<string, unknown>> = [];
+        const parsedPack = q ? extractPackNameFromText(q) : null;
+        if (parsedPack) {
+          const deepLink = `${TME_BASE}/${botUsername}?start=pack_${encodeURIComponent(parsedPack)}`;
+          results.push({
+            type: "article",
+            id: `pack_${parsedPack}`,
+            title: `🎨 رنگ‌آمیزی پک ${parsedPack}`,
+            description: "ارسال کارت آماده باز کردن کل این پک در TGS Color Studio",
+            input_message_content: {
+              message_text: `🎨 <b>پک آماده رنگ‌آمیزی در TGS Color Studio</b>\n\n📦 <code>${escapeHtml(parsedPack)}</code>\nدکمه پایین رو بزن تا کل پک مستقیم توی استودیو باز بشه و رنگش رو عوض کنی:`,
+              parse_mode: "HTML",
+            },
+            reply_markup: {
+              inline_keyboard: [[{ text: "🎨 باز کردن پک در استودیو", url: deepLink }]],
+            },
+          });
+        }
+        results.push({
+          type: "article",
+          id: "studio_duck_demo",
+          title: "🦆 رنگ‌آمیزی پک اردک (تست سریع)",
+          description: "ارسال کارت شروع سریع با پک متحرک UtyaDuck در TGS Color Studio",
+          input_message_content: {
+            message_text: "✨ <b>TGS Color Studio</b> — تغییر رنگ استیکرهای متحرک (.tgs) در چند ثانیه و ساخت پک جدید مستقیم در تلگرام!",
+            parse_mode: "HTML",
+          },
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: "🦆 شروع سریع با پک اردک", url: `${TME_BASE}/${botUsername}?start=pack_UtyaDuck` }],
+              [{ text: "🎨 باز کردن ربات استودیو", url: `${TME_BASE}/${botUsername}` }],
+            ],
+          },
+        });
+        await answerInlineQuery(env.BOT_TOKEN, { inlineQueryId: iq.id, results }, fetchImpl);
+        return c.json({ ok: true, handled: "inline_query", count: results.length });
+      } catch (err) {
+        return c.json({ ok: false, error: err instanceof Error ? err.message : "Inline query error" }, 200);
+      }
+    }
+
     const msg = update.message;
     if (!msg || !msg.chat?.id) {
       return c.json({ ok: true, ignored: true });
     }
 
     const chatId = msg.chat.id;
-    const reqOrigin = new URL(c.req.url).origin;
-    const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
-    const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
     try {
       const text = (msg.text || msg.caption || "").trim();
 
-      if (/^\/(start|help)(\s|@|$)/i.test(text)) {
+      const startDeepMatch = text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+pack_([A-Za-z][A-Za-z0-9_]{2,63})$/i);
+      if (/^\/(start|help)(\s|@|$)/i.test(text) && !startDeepMatch) {
         const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+        const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
           [
             "✨ <b>به TGS Color Studio خوش اومدی!</b>",
             "",
-            "هر <b>استیکر متحرک (.tgs)</b>، <b>ایموجی کاستوم متحرک</b> یا <b>لینک پک تلگرام</b> (<code>t.me/addstickers/...</code>) رو همین‌جا بفرست تا کل پک رو مستقیم توی استودیو باز کنم، رنگش کنی و با یک کلیک پک جدیدت رو بسازم.",
+            "هر <b>استیکر متحرک (.tgs)</b>، <b>فایل .tgs</b>، <b>ایموجی کاستوم متحرک</b> یا <b>لینک پک تلگرام</b> (<code>t.me/addstickers/...</code>) رو همین‌جا بفرست تا کل پک رو مستقیم توی استودیو باز کنم، رنگش کنی و با یک کلیک پک جدیدت رو بسازم.",
           ].join("\n"),
           {
-            inline_keyboard: [[{ text: "🎨 باز کردن استودیو", web_app: { url: launchUrl } }]],
+            inline_keyboard: [
+              [{ text: "🎨 باز کردن استودیو", web_app: { url: launchUrl } }],
+              [{ text: "🦆 تست سریع با پک اردک (UtyaDuck)", web_app: { url: duckUrl } }],
+            ],
           },
           fetchImpl
         );
         return c.json({ ok: true, handled: "start" });
       }
 
-      let detectedSetName: string | null = null;
+      let detectedSetName: string | null = startDeepMatch ? startDeepMatch[1] : null;
       let singleFileId: string | null = null;
       let singleFileName = "sticker.tgs";
 
@@ -503,33 +556,36 @@ export function createApp(options: CreateAppOptions = {}) {
       );
     }
 
+    let activeSetName = existingSetName;
+    let addedSoFar = 0;
     try {
       const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
-      let setName = existingSetName;
       let created = false;
 
-      if (!setName) {
-        setName = buildUniqueSetName(userId, title, botUsername);
+      if (!activeSetName) {
+        activeSetName = buildUniqueSetName(userId, title, botUsername);
         await createNewStickerSet(
           env.BOT_TOKEN,
-          { userId, name: setName, title, stickerType, items },
+          { userId, name: activeSetName, title, stickerType, items },
           fetchImpl
         );
         created = true;
+        addedSoFar = items.length;
       } else {
-        if (!isOwnedSetName(setName, userId, botUsername)) {
+        if (!isOwnedSetName(activeSetName, userId, botUsername)) {
           return c.json({ ok: false, error: "Forbidden: set_name is not owned by this user and bot" }, 403);
         }
         for (let i = 0; i < items.length; i++) {
           if (i > 0) await paceFloodControl(floodPaceMs);
-          await addStickerToSet(env.BOT_TOKEN, { userId, name: setName, item: items[i] }, fetchImpl);
+          await addStickerToSet(env.BOT_TOKEN, { userId, name: activeSetName, item: items[i] }, fetchImpl);
+          addedSoFar++;
         }
       }
 
       const packUrl =
         stickerType === "custom_emoji"
-          ? `${TME_BASE}/addemoji/${setName}`
-          : `${TME_BASE}/addstickers/${setName}`;
+          ? `${TME_BASE}/addemoji/${activeSetName}`
+          : `${TME_BASE}/addstickers/${activeSetName}`;
 
       if (shouldNotify) {
         try {
@@ -550,13 +606,26 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({
         ok: true,
         created,
-        set_name: setName,
+        set_name: activeSetName,
         url: packUrl,
-        added: items.length,
+        added: addedSoFar,
       });
     } catch (err) {
-      const status: ContentfulStatusCode = err instanceof TelegramApiError && err.status >= 400 && err.status < 500 ? (err.status as ContentfulStatusCode) : 502;
-      return c.json({ ok: false, error: err instanceof Error ? err.message : "Publish failed" }, status);
+      const isTgErr = err instanceof TelegramApiError;
+      const status: ContentfulStatusCode = isTgErr && err.status >= 400 && err.status < 500 ? (err.status as ContentfulStatusCode) : 502;
+      if (isTgErr && err.retryAfter) {
+        c.header("Retry-After", String(err.retryAfter));
+      }
+      return c.json(
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : "Publish failed",
+          retry_after: isTgErr ? err.retryAfter ?? null : null,
+          set_name: activeSetName && (existingSetName || addedSoFar > 0) ? activeSetName : null,
+          added_before_error: addedSoFar,
+        },
+        status
+      );
     }
   });
 

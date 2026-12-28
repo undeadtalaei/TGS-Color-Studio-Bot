@@ -73,7 +73,15 @@ export interface TelegramMessage {
   document?: TelegramDocument;
 }
 
+export interface TelegramInlineQuery {
+  id: string;
+  from: TelegramUser;
+  query: string;
+  offset: string;
+}
+
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
+  inline_query?: TelegramInlineQuery;
 }

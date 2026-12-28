@@ -1,0 +1,296 @@
+import type { TelegramSticker, TelegramStickerSet } from "./types.js";
+
+const TG_API_BASE = "https://api.telegram.org";
+const botUsernameCache = new Map<string, string>();
+
+export class TelegramApiError extends Error {
+  status: number;
+  errorCode?: number;
+  retryAfter?: number;
+
+  constructor(message: string, status: number, errorCode?: number, retryAfter?: number) {
+    super(message);
+    this.name = "TelegramApiError";
+    this.status = status;
+    this.errorCode = errorCode;
+    this.retryAfter = retryAfter;
+  }
+}
+
+export type FetchLike = typeof fetch;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function callTelegramApi<T>(
+  botToken: string,
+  method: string,
+  payload?: Record<string, unknown> | FormData,
+  fetchImpl: FetchLike = fetch,
+  maxRetries = 3
+): Promise<T> {
+  const url = `${TG_API_BASE}/bot${botToken}/${method}`;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const init: RequestInit = { method: "POST" };
+    if (payload instanceof FormData) {
+      init.body = payload;
+    } else if (payload) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify(payload);
+    }
+
+    const res = await fetchImpl(url, init);
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      result?: T;
+      description?: string;
+      error_code?: number;
+      parameters?: { retry_after?: number };
+    } | null;
+
+    if (res.ok && json?.ok) {
+      return json.result as T;
+    }
+
+    const retryAfter = json?.parameters?.retry_after;
+    if ((res.status === 429 || json?.error_code === 429) && retryAfter && attempt < maxRetries) {
+      const waitMs = Math.min(12000, Math.max(500, retryAfter * 1000 + 250));
+      await sleep(waitMs);
+      continue;
+    }
+
+    throw new TelegramApiError(
+      json?.description || `Telegram API error (${method}: HTTP ${res.status})`,
+      res.status || 502,
+      json?.error_code,
+      retryAfter
+    );
+  }
+
+  throw new TelegramApiError(`Telegram API flood retry exhausted (${method})`, 429, 429);
+}
+
+export async function resolveBotUsername(
+  botToken: string,
+  configured?: string,
+  fetchImpl: FetchLike = fetch
+): Promise<string> {
+  const cleanConfigured = (configured || "").trim().replace(/^@/, "");
+  if (cleanConfigured) return cleanConfigured;
+
+  const cached = botUsernameCache.get(botToken);
+  if (cached) return cached;
+
+  const me = await callTelegramApi<{ username?: string }>(botToken, "getMe", undefined, fetchImpl);
+  const username = (me?.username || "").trim();
+  if (!username) {
+    throw new TelegramApiError("Unable to resolve bot username from getMe", 500);
+  }
+  botUsernameCache.set(botToken, username);
+  return username;
+}
+
+export async function getStickerSet(
+  botToken: string,
+  name: string,
+  fetchImpl: FetchLike = fetch
+): Promise<TelegramStickerSet> {
+  return callTelegramApi<TelegramStickerSet>(botToken, "getStickerSet", { name }, fetchImpl);
+}
+
+export async function getCustomEmojiStickers(
+  botToken: string,
+  customEmojiIds: string[],
+  fetchImpl: FetchLike = fetch
+): Promise<TelegramSticker[]> {
+  return callTelegramApi<TelegramSticker[]>(
+    botToken,
+    "getCustomEmojiStickers",
+    { custom_emoji_ids: customEmojiIds.slice(0, 20) },
+    fetchImpl
+  );
+}
+
+export async function getFileMeta(
+  botToken: string,
+  fileId: string,
+  fetchImpl: FetchLike = fetch
+): Promise<{ file_id: string; file_path?: string; file_size?: number }> {
+  return callTelegramApi<{ file_id: string; file_path?: string; file_size?: number }>(
+    botToken,
+    "getFile",
+    { file_id: fileId },
+    fetchImpl
+  );
+}
+
+export async function fetchTelegramFileStream(
+  botToken: string,
+  filePath: string,
+  fetchImpl: FetchLike = fetch
+): Promise<Response> {
+  const cleanPath = filePath.replace(/^\/+/, "");
+  const url = `${TG_API_BASE}/file/bot${botToken}/${cleanPath}`;
+  return fetchImpl(url, { method: "GET" });
+}
+
+export async function sendMessage(
+  botToken: string,
+  chatId: number,
+  text: string,
+  replyMarkup?: Record<string, unknown>,
+  fetchImpl: FetchLike = fetch
+): Promise<void> {
+  const body: Record<string, unknown> = {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) body.reply_markup = replyMarkup;
+  await callTelegramApi(botToken, "sendMessage", body, fetchImpl);
+}
+
+export interface UploadStickerItem {
+  bytes: Uint8Array;
+  fileName: string;
+  emoji: string;
+}
+
+export async function createNewStickerSet(
+  botToken: string,
+  params: {
+    userId: number;
+    name: string;
+    title: string;
+    stickerType: "regular" | "custom_emoji";
+    items: UploadStickerItem[];
+  },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const fd = new FormData();
+  fd.append("user_id", String(params.userId));
+  fd.append("name", params.name);
+  fd.append("title", params.title.slice(0, 64));
+  fd.append("sticker_type", params.stickerType);
+
+  const stickersMeta = params.items.map((item, idx) => {
+    const field = `f${idx}`;
+    const blob = new Blob([item.bytes as BlobPart], { type: "application/x-tgsticker" });
+    fd.append(field, blob, item.fileName || `sticker_${idx + 1}.tgs`);
+    return {
+      sticker: `attach://${field}`,
+      format: "animated",
+      emoji_list: [sanitizeEmoji(item.emoji)],
+    };
+  });
+
+  fd.append("stickers", JSON.stringify(stickersMeta));
+  return callTelegramApi<boolean>(botToken, "createNewStickerSet", fd, fetchImpl);
+}
+
+export async function addStickerToSet(
+  botToken: string,
+  params: {
+    userId: number;
+    name: string;
+    item: UploadStickerItem;
+  },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const fd = new FormData();
+  fd.append("user_id", String(params.userId));
+  fd.append("name", params.name);
+
+  const blob = new Blob([params.item.bytes as BlobPart], { type: "application/x-tgsticker" });
+  fd.append("sticker_file", blob, params.item.fileName || "sticker.tgs");
+  fd.append(
+    "sticker",
+    JSON.stringify({
+      sticker: "attach://sticker_file",
+      format: "animated",
+      emoji_list: [sanitizeEmoji(params.item.emoji)],
+    })
+  );
+
+  return callTelegramApi<boolean>(botToken, "addStickerToSet", fd, fetchImpl);
+}
+
+export function sanitizeEmoji(raw: string | undefined): string {
+  const trimmed = (raw || "").trim();
+  return trimmed.length > 0 && trimmed.length <= 16 ? trimmed : "✨";
+}
+
+export function isValidTgsGzip(bytes: Uint8Array, maxBytes = 64 * 1024): { ok: boolean; reason?: string } {
+  if (!bytes || bytes.byteLength < 10) {
+    return { ok: false, reason: "Empty or truncated .tgs file" };
+  }
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+    return { ok: false, reason: "Invalid .tgs header (expected gzip 0x1F 0x8B)" };
+  }
+  if (bytes.byteLength > maxBytes) {
+    return { ok: false, reason: `File exceeds Telegram 64KB limit (${bytes.byteLength} bytes)` };
+  }
+  return { ok: true };
+}
+
+export function buildUniqueSetName(userId: number, title: string, botUsername: string): string {
+  const cleanBot = botUsername.trim().replace(/^@/, "");
+  const suffix = `_by_${cleanBot}`;
+  const prefix = `u${userId}_`;
+
+  const randBytes = new Uint8Array(3);
+  crypto.getRandomValues(randBytes);
+  const randHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  const rawSlug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const baseSlug = rawSlug || "tgs";
+
+  const maxSlugLen = Math.max(2, 64 - prefix.length - suffix.length - randHex.length - 1);
+  const slug = baseSlug.slice(0, maxSlugLen).replace(/_+$/, "") || "tgs";
+
+  let candidate = `${prefix}${slug}_${randHex}${suffix}`;
+  candidate = candidate.replace(/__+/g, "_");
+  if (!/^[a-zA-Z]/.test(candidate)) {
+    candidate = `s_${candidate}`.slice(0, 64 - suffix.length) + suffix;
+  }
+  return candidate.slice(0, 64);
+}
+
+export function isOwnedSetName(setName: string, userId: number, botUsername: string): boolean {
+  const cleanBot = botUsername.trim().replace(/^@/, "").toLowerCase();
+  const lower = setName.trim().toLowerCase();
+  if (!/^[a-z][a-z0-9_]{3,63}$/.test(lower)) return false;
+  if (!lower.endsWith(`_by_${cleanBot}`)) return false;
+  return lower.startsWith(`u${userId}_`);
+}
+
+export function extractPackNameFromText(text: string): string | null {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return null;
+
+  const linkMatch = trimmed.match(/(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:addstickers|addemoji)\/([A-Za-z0-9_]{3,64})/i);
+  if (linkMatch) return linkMatch[1];
+
+  if (/^[A-Za-z][A-Za-z0-9_]{3,63}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function escapeHtml(str: string): string {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export async function paceFloodControl(ms = 180): Promise<void> {
+  if (ms > 0) await sleep(ms);
+}

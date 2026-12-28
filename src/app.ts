@@ -1,0 +1,466 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { AppEnv, TelegramUpdate, VerifiedInitData } from "./types.js";
+import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-auth.js";
+import {
+  addStickerToSet,
+  buildUniqueSetName,
+  createNewStickerSet,
+  escapeHtml,
+  extractPackNameFromText,
+  fetchTelegramFileStream,
+  getCustomEmojiStickers,
+  getFileMeta,
+  getStickerSet,
+  isOwnedSetName,
+  isValidTgsGzip,
+  paceFloodControl,
+  resolveBotUsername,
+  sendMessage,
+  TelegramApiError,
+  type FetchLike,
+  type UploadStickerItem,
+} from "./telegram-api.js";
+
+const DEFAULT_MINI_APP_URL = "https://undeadtalaei.github.io/TGS-Color-Studio/";
+const DEFAULT_ORIGIN = "https://undeadtalaei.github.io";
+const TME_BASE = "https://t.me";
+const MAX_FILES_PER_REQUEST = 10;
+
+type AppVariables = {
+  auth: VerifiedInitData;
+};
+
+export interface CreateAppOptions {
+  fetchImpl?: FetchLike;
+  floodPaceMs?: number;
+}
+
+function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppEnv {
+  const bindings = (c.env || {}) as Partial<AppEnv>;
+  const procEnv = (typeof process !== "undefined" && process.env ? process.env : {}) as Partial<AppEnv>;
+  return {
+    BOT_TOKEN: bindings.BOT_TOKEN || procEnv.BOT_TOKEN || "",
+    BOT_USERNAME: bindings.BOT_USERNAME || procEnv.BOT_USERNAME || "",
+    WEBHOOK_SECRET: bindings.WEBHOOK_SECRET || procEnv.WEBHOOK_SECRET || "",
+    MINI_APP_URL: bindings.MINI_APP_URL || procEnv.MINI_APP_URL || DEFAULT_MINI_APP_URL,
+    PUBLIC_API_URL: bindings.PUBLIC_API_URL || procEnv.PUBLIC_API_URL || "",
+    ALLOWED_ORIGINS: bindings.ALLOWED_ORIGINS || procEnv.ALLOWED_ORIGINS || DEFAULT_ORIGIN,
+    INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "3600",
+  };
+}
+
+function resolveCorsOrigin(requestOrigin: string | undefined, allowedRaw: string): string {
+  const list = allowedRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (list.includes("*")) return "*";
+  if (requestOrigin && list.includes(requestOrigin)) return requestOrigin;
+  if (requestOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestOrigin)) {
+    return requestOrigin;
+  }
+  return list[0] || DEFAULT_ORIGIN;
+}
+
+function buildMiniAppLink(miniAppUrl: string, apiOrigin: string, setName?: string): string {
+  const url = new URL(miniAppUrl || DEFAULT_MINI_APP_URL);
+  if (setName) url.searchParams.set("set", setName);
+  if (apiOrigin) url.searchParams.set("api", apiOrigin);
+  return url.toString();
+}
+
+export function createApp(options: CreateAppOptions = {}) {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const floodPaceMs = options.floodPaceMs ?? 180;
+
+  const app = new Hono<{ Bindings: AppEnv; Variables: AppVariables }>();
+
+  app.use("*", async (c, next) => {
+    const env = getEnv(c);
+    const origin = resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS || "*");
+    c.header("Access-Control-Allow-Origin", origin);
+    c.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    c.header("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    c.header("Access-Control-Max-Age", "86400");
+    if (origin !== "*") {
+      c.header("Vary", "Origin");
+    }
+    if (c.req.method === "OPTIONS") {
+      return c.body(null, 204);
+    }
+    await next();
+  });
+
+  app.get("/", (c) => {
+    const env = getEnv(c);
+    return c.json({
+      ok: true,
+      service: "tgs-color-studio-bot",
+      version: "1.0.0",
+      mini_app_url: env.MINI_APP_URL,
+      configured: Boolean(env.BOT_TOKEN),
+    });
+  });
+
+  app.get("/health", (c) => {
+    const env = getEnv(c);
+    return c.json({
+      ok: true,
+      service: "tgs-color-studio-bot",
+      configured: Boolean(env.BOT_TOKEN),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post("/webhook", async (c) => {
+    const env = getEnv(c);
+    if (!env.BOT_TOKEN) {
+      return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
+    }
+
+    if (env.WEBHOOK_SECRET) {
+      const providedSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token") || "";
+      if (providedSecret !== env.WEBHOOK_SECRET) {
+        return c.json({ ok: false, error: "Forbidden: invalid webhook secret" }, 403);
+      }
+    }
+
+    let update: TelegramUpdate;
+    try {
+      update = (await c.req.json()) as TelegramUpdate;
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON update" }, 400);
+    }
+
+    const msg = update.message;
+    if (!msg || !msg.chat?.id) {
+      return c.json({ ok: true, ignored: true });
+    }
+
+    const chatId = msg.chat.id;
+    const reqOrigin = new URL(c.req.url).origin;
+    const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
+    const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
+
+    try {
+      const text = (msg.text || msg.caption || "").trim();
+
+      if (/^\/(start|help)(\s|@|$)/i.test(text)) {
+        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          [
+            "✨ <b>به TGS Color Studio خوش اومدی!</b>",
+            "",
+            "هر <b>استیکر متحرک (.tgs)</b>، <b>ایموجی کاستوم متحرک</b> یا <b>لینک پک تلگرام</b> (<code>t.me/addstickers/...</code>) رو همین‌جا بفرست تا کل پک رو مستقیم توی استودیو باز کنم، رنگش کنی و با یک کلیک پک جدیدت رو بسازم.",
+          ].join("\n"),
+          {
+            inline_keyboard: [[{ text: "🎨 باز کردن استودیو", web_app: { url: launchUrl } }]],
+          },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "start" });
+      }
+
+      let detectedSetName: string | null = null;
+
+      if (msg.sticker) {
+        if (!msg.sticker.is_animated) {
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            "این استیکر از نوع <b>متحرک وکتوری (.tgs)</b> نیست (تصویری یا ویدیویی است). لطفاً یک استیکر انیمیشنی تلگرام یا لینک پک متحرک بفرست.",
+            undefined,
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "non_animated_sticker" });
+        }
+        detectedSetName = msg.sticker.set_name || null;
+      }
+
+      if (!detectedSetName && Array.isArray(msg.entities)) {
+        const emojiIds = msg.entities
+          .filter((e) => e.type === "custom_emoji" && e.custom_emoji_id)
+          .map((e) => e.custom_emoji_id as string);
+        if (emojiIds.length > 0) {
+          const stickers = await getCustomEmojiStickers(env.BOT_TOKEN, emojiIds, fetchImpl);
+          const animated = stickers.find((s) => s.is_animated && s.set_name);
+          if (animated?.set_name) {
+            detectedSetName = animated.set_name;
+          }
+        }
+      }
+
+      if (!detectedSetName && text) {
+        detectedSetName = extractPackNameFromText(text);
+      }
+
+      if (!detectedSetName) {
+        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          "برای شروع یک <b>استیکر متحرک</b> یا <b>لینک پک</b> بفرست، یا مستقیم استودیو رو باز کن:",
+          {
+            inline_keyboard: [[{ text: "🎨 باز کردن TGS Color Studio", web_app: { url: launchUrl } }]],
+          },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "fallback" });
+      }
+
+      const pack = await getStickerSet(env.BOT_TOKEN, detectedSetName, fetchImpl);
+      const animatedCount = (pack.stickers || []).filter((s) => s.is_animated).length;
+      if (animatedCount === 0) {
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `پک <b>${escapeHtml(pack.title)}</b> هیچ استیکر متحرک (.tgs) ندارد.`,
+          undefined,
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "empty_animated_pack" });
+      }
+
+      const packUrl = buildMiniAppLink(miniAppBase, apiOrigin, pack.name);
+      const kindLabel = pack.sticker_type === "custom_emoji" ? "ایموجی کاستوم متحرک" : "استیکر متحرک";
+
+      await sendMessage(
+        env.BOT_TOKEN,
+        chatId,
+        [
+          `📦 <b>${escapeHtml(pack.title)}</b>`,
+          `تعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
+          "",
+          "دکمه پایین رو بزن تا کل پک مستقیم توی استودیو باز بشه و رنگ‌آمیزی کنی:",
+        ].join("\n"),
+        {
+          inline_keyboard: [[{ text: `🎨 رنگ‌آمیزی این پک (${animatedCount})`, web_app: { url: packUrl } }]],
+        },
+        fetchImpl
+      );
+      return c.json({ ok: true, handled: "pack", set_name: pack.name, animated_count: animatedCount });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unknown webhook error";
+      try {
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `خطا در خواندن پک از تلگرام: <code>${escapeHtml(message)}</code>`,
+          undefined,
+          fetchImpl
+        );
+      } catch {
+        // Ignore secondary reply failures
+      }
+      return c.json({ ok: false, error: message }, 200);
+    }
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const env = getEnv(c);
+    if (!env.BOT_TOKEN) {
+      return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
+    }
+    const initDataRaw = extractInitDataFromHeader(c.req.header("Authorization"));
+    const maxAgeSec = Math.max(60, Number(env.INIT_DATA_MAX_AGE_SEC || "3600") || 3600);
+    const verified = await verifyTelegramInitData(initDataRaw, env.BOT_TOKEN, { maxAgeSec });
+    if (!verified) {
+      return c.json({ ok: false, error: "Unauthorized: invalid or expired Telegram initData" }, 401);
+    }
+    c.set("auth", verified);
+    await next();
+  });
+
+  app.get("/api/pack/:name", async (c) => {
+    const env = getEnv(c);
+    const name = (c.req.param("name") || "").trim();
+    if (!/^[A-Za-z][A-Za-z0-9_]{2,63}$/.test(name)) {
+      return c.json({ ok: false, error: "Invalid sticker pack name" }, 400);
+    }
+
+    try {
+      const pack = await getStickerSet(env.BOT_TOKEN, name, fetchImpl);
+      const animated = (pack.stickers || [])
+        .filter((s) => s.is_animated)
+        .map((s) => ({
+          file_id: s.file_id,
+          file_unique_id: s.file_unique_id,
+          emoji: s.emoji || "✨",
+          emoji_list: [s.emoji || "✨"],
+          is_animated: true,
+        }));
+
+      return c.json({
+        ok: true,
+        name: pack.name,
+        title: pack.title,
+        sticker_type: pack.sticker_type || "regular",
+        total_count: pack.stickers?.length || 0,
+        animated_count: animated.length,
+        stickers: animated,
+      });
+    } catch (err) {
+      const status: ContentfulStatusCode = err instanceof TelegramApiError && err.status >= 400 && err.status < 500 ? 404 : 502;
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "Failed to fetch pack" }, status);
+    }
+  });
+
+  app.get("/api/file/:file_id", async (c) => {
+    const env = getEnv(c);
+    const fileId = (c.req.param("file_id") || "").trim();
+    if (!/^[A-Za-z0-9_-]{12,180}$/.test(fileId)) {
+      return c.json({ ok: false, error: "Invalid file_id" }, 400);
+    }
+
+    try {
+      const meta = await getFileMeta(env.BOT_TOKEN, fileId, fetchImpl);
+      if (!meta.file_path) {
+        return c.json({ ok: false, error: "Telegram did not return a downloadable file_path" }, 404);
+      }
+      if (meta.file_path.includes("..")) {
+        return c.json({ ok: false, error: "Unsafe file path" }, 400);
+      }
+
+      const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+      if (!upstream.ok || !upstream.body) {
+        return c.json({ ok: false, error: `Upstream file fetch failed (${upstream.status})` }, 502);
+      }
+
+      const headers = new Headers();
+      headers.set("Content-Type", "application/x-tgsticker");
+      headers.set("Cache-Control", "private, max-age=600");
+      headers.set("X-Content-Type-Options", "nosniff");
+      const contentLen = upstream.headers.get("content-length");
+      if (contentLen) headers.set("Content-Length", contentLen);
+
+      const origin = resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS || "*");
+      headers.set("Access-Control-Allow-Origin", origin);
+      if (origin !== "*") headers.set("Vary", "Origin");
+
+      return new Response(upstream.body, { status: 200, headers });
+    } catch (err) {
+      const status: ContentfulStatusCode = err instanceof TelegramApiError && err.status === 400 ? 404 : 502;
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "File proxy error" }, status);
+    }
+  });
+
+  app.post("/api/publish", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    const userId = auth.user.id;
+
+    let fd: FormData;
+    try {
+      fd = await c.req.formData();
+    } catch {
+      return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
+    }
+
+    const titleRaw = String(fd.get("title") || "TGS Studio Pack").trim();
+    const title = titleRaw.slice(0, 64) || "TGS Studio Pack";
+    const stickerTypeRaw = String(fd.get("sticker_type") || "regular").trim();
+    const stickerType: "regular" | "custom_emoji" =
+      stickerTypeRaw === "custom_emoji" ? "custom_emoji" : "regular";
+    const existingSetName = String(fd.get("set_name") || "").trim();
+    const shouldNotify = String(fd.get("notify") || "") === "1";
+
+    const rawFiles = fd.getAll("files");
+    const rawEmojis = fd.getAll("emojis").map((v) => String(v || "✨"));
+
+    const items: UploadStickerItem[] = [];
+    for (let i = 0; i < rawFiles.length; i++) {
+      const entry = rawFiles[i];
+      if (typeof entry === "string" || !entry || typeof (entry as Blob).arrayBuffer !== "function") {
+        continue;
+      }
+      const blob = entry as File;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const check = isValidTgsGzip(bytes);
+      if (!check.ok) {
+        return c.json(
+          { ok: false, error: `File #${i + 1} (${blob.name || "sticker.tgs"}): ${check.reason}` },
+          400
+        );
+      }
+      items.push({
+        bytes,
+        fileName: blob.name || `sticker_${i + 1}.tgs`,
+        emoji: rawEmojis[i] || "✨",
+      });
+    }
+
+    if (items.length === 0) {
+      return c.json({ ok: false, error: "At least one valid .tgs file is required in 'files'" }, 400);
+    }
+    if (items.length > MAX_FILES_PER_REQUEST) {
+      return c.json(
+        { ok: false, error: `Too many files in one chunk (max ${MAX_FILES_PER_REQUEST} per request)` },
+        400
+      );
+    }
+
+    try {
+      const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
+      let setName = existingSetName;
+      let created = false;
+
+      if (!setName) {
+        setName = buildUniqueSetName(userId, title, botUsername);
+        await createNewStickerSet(
+          env.BOT_TOKEN,
+          { userId, name: setName, title, stickerType, items },
+          fetchImpl
+        );
+        created = true;
+      } else {
+        if (!isOwnedSetName(setName, userId, botUsername)) {
+          return c.json({ ok: false, error: "Forbidden: set_name is not owned by this user and bot" }, 403);
+        }
+        for (let i = 0; i < items.length; i++) {
+          if (i > 0) await paceFloodControl(floodPaceMs);
+          await addStickerToSet(env.BOT_TOKEN, { userId, name: setName, item: items[i] }, fetchImpl);
+        }
+      }
+
+      const packUrl =
+        stickerType === "custom_emoji"
+          ? `${TME_BASE}/addemoji/${setName}`
+          : `${TME_BASE}/addstickers/${setName}`;
+
+      if (shouldNotify) {
+        try {
+          await sendMessage(
+            env.BOT_TOKEN,
+            userId,
+            `🎉 <b>پک جدیدت آماده شد!</b>\n\n📦 <b>${escapeHtml(title)}</b>\n🔗 ${packUrl}`,
+            {
+              inline_keyboard: [[{ text: "➕ افزودن پک به تلگرام", url: packUrl }]],
+            },
+            fetchImpl
+          );
+        } catch {
+          // Non-fatal if user hasn't started DM with the bot
+        }
+      }
+
+      return c.json({
+        ok: true,
+        created,
+        set_name: setName,
+        url: packUrl,
+        added: items.length,
+      });
+    } catch (err) {
+      const status: ContentfulStatusCode = err instanceof TelegramApiError && err.status >= 400 && err.status < 500 ? (err.status as ContentfulStatusCode) : 502;
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "Publish failed" }, status);
+    }
+  });
+
+  return app;
+}
+
+export const app = createApp();

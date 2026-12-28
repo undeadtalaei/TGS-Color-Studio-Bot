@@ -303,7 +303,7 @@ export async function setTelegramWebhook(
 ): Promise<boolean> {
   const body: Record<string, unknown> = {
     url: params.url,
-    allowed_updates: ["message", "inline_query"],
+    allowed_updates: ["message", "inline_query", "callback_query"],
     drop_pending_updates: true,
   };
   if (params.secretToken) body.secret_token = params.secretToken;
@@ -379,6 +379,23 @@ export async function answerInlineQuery(
       results: params.results,
       cache_time: params.cacheTime ?? 30,
       is_personal: false,
+    },
+    fetchImpl
+  );
+}
+
+export async function answerCallbackQuery(
+  botToken: string,
+  params: { callbackQueryId: string; text?: string; showAlert?: boolean },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  return callTelegramApi<boolean>(
+    botToken,
+    "answerCallbackQuery",
+    {
+      callback_query_id: params.callbackQueryId,
+      text: params.text,
+      show_alert: Boolean(params.showAlert),
     },
     fetchImpl
   );

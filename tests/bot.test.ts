@@ -147,7 +147,7 @@ describe("HTTP API & Webhook routes", () => {
       if (url.endsWith("/getWebhookInfo")) {
         return new Response(JSON.stringify({ ok: true, result: { url: `${TEST_ENV.PUBLIC_API_URL}/webhook`, pending_update_count: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton") || url.endsWith("/sendDocument") || url.endsWith("/answerInlineQuery")) {
+      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton") || url.endsWith("/sendDocument") || url.endsWith("/answerInlineQuery") || url.endsWith("/answerCallbackQuery")) {
         return new Response(JSON.stringify({ ok: true, result: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -370,5 +370,180 @@ describe("HTTP API & Webhook routes", () => {
 
 
 
+  });
+});
+
+
+describe("Admin Mode & Global Templates (v1.3.0)", () => {
+  it("extracts White Duck variant from natural Persian reply, persists to GitHub, serves publicly, and deletes via callback", async () => {
+    const whiteDuckLottie = {
+      v: "5.7.0",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      nm: "WhiteUtyaDuck",
+      layers: [
+        {
+          nm: "Body",
+          shapes: [
+            { ty: "fl", nm: "BodyFill1", c: { a: 0, k: [245 / 255, 247 / 255, 250 / 255, 1] } },
+            { ty: "fl", nm: "BodyFill2", c: { a: 0, k: [245 / 255, 247 / 255, 250 / 255, 1] } },
+            { ty: "fl", nm: "BodyFill3", c: { a: 0, k: [245 / 255, 247 / 255, 250 / 255, 1] } },
+            { ty: "fl", nm: "BodyHi", c: { a: 0, k: [1, 1, 1, 1] } },
+            { ty: "st", nm: "BodyStroke", c: { a: 0, k: [168 / 255, 178 / 255, 191 / 255, 1] } },
+            { ty: "st", nm: "WingStroke", c: { a: 0, k: [168 / 255, 178 / 255, 191 / 255, 1] } },
+          ],
+        },
+        {
+          nm: "Beak",
+          shapes: [
+            { ty: "fl", nm: "BeakFill", c: { a: 0, k: [255 / 255, 93 / 255, 31 / 255, 1] } },
+            { ty: "st", nm: "BeakStroke", c: { a: 0, k: [207 / 255, 53 / 255, 2 / 255, 1] } },
+          ],
+        },
+        {
+          nm: "Eyes",
+          shapes: [
+            { ty: "fl", nm: "Pupil", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const cs = new CompressionStream("gzip");
+    const gzipBuf = await new Response(new Blob([JSON.stringify(whiteDuckLottie)]).stream().pipeThrough(cs)).arrayBuffer();
+    const whiteDuckBytes = new Uint8Array(gzipBuf);
+
+    let storedJson: string | null = null;
+    let storedSha = "sha_v1";
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/contents/assets/global-templates.json")) {
+        if ((init?.method || "GET") === "GET") {
+          if (!storedJson) return new Response("Not Found", { status: 404 });
+          return new Response(
+            JSON.stringify({ sha: storedSha, content: Buffer.from(storedJson, "utf8").toString("base64") }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        const putBody = JSON.parse(String(init?.body || "{}")) as { content: string };
+        storedJson = Buffer.from(putBody.content, "base64").toString("utf8");
+        storedSha = "sha_v2";
+        return new Response(JSON.stringify({ content: { sha: storedSha } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "white_duck_id_12345", file_path: "stickers/white_duck.tgs" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(whiteDuckBytes, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const hookHeaders = {
+      "Content-Type": "application/json",
+      "X-Telegram-Bot-Api-Secret-Token": "super-secret-hook",
+    };
+
+    const addRes = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
+      {
+        method: "POST",
+        headers: hookHeaders,
+        body: JSON.stringify({
+          update_id: 20,
+          message: {
+            message_id: 50,
+            chat: { id: 555001, type: "private" },
+            from: { id: 555001, first_name: "Taha", username: "taha" },
+            text: "این حالت رنگ سفید اردکه اضافه کن به قالب اردک(برای همه)",
+            reply_to_message: {
+              message_id: 49,
+              chat: { id: 555001, type: "private" },
+              sticker: {
+                file_id: "white_duck_id_12345",
+                file_unique_id: "wd1",
+                type: "regular",
+                width: 512,
+                height: 512,
+                is_animated: true,
+                is_video: false,
+                set_name: "WhiteDuckPack",
+              },
+            },
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(addRes.status).toBe(200);
+    const addJson = (await addRes.json()) as { ok: boolean; handled: string; template_id: string; kind: string };
+    expect(addJson.ok).toBe(true);
+    expect(addJson.handled).toBe("admin_template_added");
+    expect(addJson.kind).toBe("duck");
+
+    const pubRes = await app.request(`${TEST_ENV.PUBLIC_API_URL}/api/public/templates`, {}, TEST_ENV);
+    expect(pubRes.status).toBe(200);
+    const pubJson = (await pubRes.json()) as { ok: boolean; templates: Array<{ id: string; name: string; previewType: string; mappings: Array<{ source: string; target: string }> }> };
+    expect(pubJson.ok).toBe(true);
+    expect(pubJson.templates.length).toBe(1);
+    expect(pubJson.templates[0].name).toContain("سفید");
+    expect(pubJson.templates[0].previewType).toBe("utya_duck");
+    expect(pubJson.templates[0].mappings.some((m) => m.source === "#FFD527" && m.target === "#F5F7FA")).toBe(true);
+    expect(pubJson.templates[0].mappings.some((m) => m.source === "#FA9016" && m.target === "#A8B2BF")).toBe(true);
+
+    const initDataAdmin = await signInitData({
+      auth_date: String(Math.floor(Date.now() / 1000)),
+      user: JSON.stringify({ id: 555001, first_name: "Taha" }),
+    }, TEST_ENV.BOT_TOKEN);
+    const stRes = await app.request(`${TEST_ENV.PUBLIC_API_URL}/api/admin/status`, {
+      headers: { Authorization: `tma ${initDataAdmin}` },
+    }, TEST_ENV);
+    expect(stRes.status).toBe(200);
+    expect(((await stRes.json()) as { is_admin: boolean }).is_admin).toBe(true);
+
+    const initDataGuest = await signInitData({
+      auth_date: String(Math.floor(Date.now() / 1000)),
+      user: JSON.stringify({ id: 999888, first_name: "Guest" }),
+    }, TEST_ENV.BOT_TOKEN);
+    const guestRes = await app.request(`${TEST_ENV.PUBLIC_API_URL}/api/admin/templates`, {
+      method: "POST",
+      headers: { Authorization: `tma ${initDataGuest}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Hack", palette: ["#FF0000"] }),
+    }, TEST_ENV);
+    expect(guestRes.status).toBe(403);
+
+    const delCb = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
+      {
+        method: "POST",
+        headers: hookHeaders,
+        body: JSON.stringify({
+          update_id: 21,
+          callback_query: {
+            id: "cq_1",
+            from: { id: 555001, first_name: "Taha" },
+            message: { message_id: 51, chat: { id: 555001, type: "private" } },
+            data: `adm:del:${addJson.template_id}`,
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(delCb.status).toBe(200);
+    const pubAfter = (await (await app.request(`${TEST_ENV.PUBLIC_API_URL}/api/public/templates`, {}, TEST_ENV)).json()) as { templates: unknown[] };
+    expect(pubAfter.templates.length).toBe(0);
   });
 });

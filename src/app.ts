@@ -1,10 +1,25 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { AppEnv, TelegramUpdate, VerifiedInitData } from "./types.js";
+import type { AppEnv, GlobalTemplate, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
 import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-auth.js";
 import {
+  buildDuckTemplateFromLottie,
+  buildPaletteTemplateFromLottie,
+  decompressTgsToLottie,
+  isValidHex,
+  normalizeHex,
+  parseAdminTemplateIntent,
+} from "./tgs-analyzer.js";
+import {
+  deleteGlobalTemplate,
+  isAdminUser,
+  readGlobalCatalog,
+  upsertGlobalTemplate,
+} from "./global-store.js";
+import {
   addStickerToSet,
+  answerCallbackQuery,
   answerInlineQuery,
   buildUniqueSetName,
   createNewStickerSet,
@@ -53,6 +68,10 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     PUBLIC_API_URL: bindings.PUBLIC_API_URL || procEnv.PUBLIC_API_URL || "",
     ALLOWED_ORIGINS: bindings.ALLOWED_ORIGINS || procEnv.ALLOWED_ORIGINS || DEFAULT_ORIGIN,
     INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "86400",
+    ADMIN_IDS: bindings.ADMIN_IDS || procEnv.ADMIN_IDS || "",
+    GITHUB_TOKEN: bindings.GITHUB_TOKEN || procEnv.GITHUB_TOKEN || "",
+    GITHUB_REPO: bindings.GITHUB_REPO || procEnv.GITHUB_REPO || "undeadtalaei/TGS-Color-Studio",
+    GITHUB_BRANCH: bindings.GITHUB_BRANCH || procEnv.GITHUB_BRANCH || "main",
   };
 }
 
@@ -86,6 +105,41 @@ function buildMiniAppLink(
   return url.toString();
 }
 
+
+function extractTgsFileFromMessage(msg?: TelegramMessage): { fileId: string; fileName: string } | null {
+  if (!msg) return null;
+  if (msg.sticker && msg.sticker.is_animated && msg.sticker.file_id) {
+    return { fileId: msg.sticker.file_id, fileName: `${msg.sticker.set_name || "sticker"}.tgs` };
+  }
+  if (msg.document && msg.document.file_id) {
+    const nm = (msg.document.file_name || "").trim();
+    if (nm.toLowerCase().endsWith(".tgs") || msg.document.mime_type === "application/x-tgsticker") {
+      return { fileId: msg.document.file_id, fileName: nm || "sticker.tgs" };
+    }
+  }
+  return null;
+}
+
+function formatTemplateSummaryHtml(tpl: GlobalTemplate): string {
+  const lines = [
+    `✅ <b>قالب جهانی با موفقیت برای همه منتشر شد!</b>`,
+    ``,
+    `🏷 نام: <b>${escapeHtml(tpl.name)}</b>`,
+    `📂 دسته: <b>${escapeHtml(tpl.group)}</b>`,
+    `🆔 شناسه: <code>${escapeHtml(tpl.id)}</code>`,
+  ];
+  if (tpl.mappings.length > 0) {
+    lines.push("", "🎨 <b>نگاشت رنگ‌های استخراج‌شده:</b>");
+    for (const m of tpl.mappings.slice(0, 8)) {
+      lines.push(`• <code>${escapeHtml(m.source)}</code> ➔ <code>${escapeHtml(m.target)}</code>${m.label ? ` (${escapeHtml(m.label)})` : ""}`);
+    }
+  } else if (tpl.palette.length > 0) {
+    lines.push("", `🎨 پالت: ${tpl.palette.map((h) => `<code>${escapeHtml(h)}</code>`).join(" · ")}`);
+  }
+  lines.push("", "الان هر کاربری مینی‌اپ یا سایت رو باز کنه این قالب براش میاد.");
+  return lines.join("\n");
+}
+
 export function createApp(options: CreateAppOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const floodPaceMs = options.floodPaceMs ?? 180;
@@ -96,7 +150,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const env = getEnv(c);
     const origin = resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS || "*");
     c.header("Access-Control-Allow-Origin", origin);
-    c.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    c.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     c.header("Access-Control-Allow-Headers", "Authorization, Content-Type");
     c.header("Access-Control-Max-Age", "86400");
     if (origin !== "*") {
@@ -113,7 +167,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.2.0",
+      version: "1.3.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -242,6 +296,66 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     }
 
+    if (update.callback_query?.id) {
+      const cq = update.callback_query;
+      const data = String(cq.data || "");
+      const fromId = cq.from?.id;
+      const chatIdCb = cq.message?.chat?.id || fromId;
+      if (!isAdminUser(env, fromId)) {
+        await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "فقط ادمین دسترسی دارد", showAlert: true }, fetchImpl);
+        return c.json({ ok: true, handled: "callback_forbidden" });
+      }
+      try {
+        if (data === "adm:list") {
+          const { catalog } = await readGlobalCatalog(env, fetchImpl);
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          if (!catalog.templates.length) {
+            await sendMessage(env.BOT_TOKEN, chatIdCb, "📋 هنوز هیچ قالب جهانی ثبت نشده است.", undefined, fetchImpl);
+            return c.json({ ok: true, handled: "admin_list_empty" });
+          }
+          const rows = catalog.templates.slice(0, 15).map((t) => [
+            { text: `🗑 حذف: ${t.name} (${t.group})`, callback_data: `adm:del:${t.id}`.slice(0, 64) },
+          ]);
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatIdCb,
+            `📋 <b>قالب‌های جهانی فعال (${catalog.templates.length})</b>\nبرای حذف هر قالب روی دکمه‌اش بزن:`,
+            { inline_keyboard: rows },
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "admin_list" });
+        }
+        if (data.startsWith("adm:del:")) {
+          const idToDel = data.slice(8).trim();
+          const { removed } = await deleteGlobalTemplate(env, idToDel, fetchImpl);
+          await answerCallbackQuery(
+            env.BOT_TOKEN,
+            { callbackQueryId: cq.id, text: removed ? `«${removed.name}» حذف شد ✓` : "این قالب قبلاً حذف شده" },
+            fetchImpl
+          );
+          if (removed) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatIdCb,
+              `🗑 قالب جهانی <b>${escapeHtml(removed.name)}</b> با موفقیت برای همه حذف شد.`,
+              undefined,
+              fetchImpl
+            );
+          }
+          return c.json({ ok: true, handled: "admin_deleted", id: idToDel });
+        }
+        await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+        return c.json({ ok: true, handled: "callback_noop" });
+      } catch (err) {
+        await answerCallbackQuery(
+          env.BOT_TOKEN,
+          { callbackQueryId: cq.id, text: err instanceof Error ? err.message.slice(0, 180) : "خطا", showAlert: true },
+          fetchImpl
+        );
+        return c.json({ ok: false, error: err instanceof Error ? err.message : "Callback error" }, 200);
+      }
+    }
+
     const msg = update.message;
     if (!msg || !msg.chat?.id) {
       return c.json({ ok: true, ignored: true });
@@ -251,6 +365,137 @@ export function createApp(options: CreateAppOptions = {}) {
 
     try {
       const text = (msg.text || msg.caption || "").trim();
+      const senderId = msg.from?.id || chatId;
+      const senderIsAdmin = isAdminUser(env, senderId);
+
+      if (/^\/myid(\s|@|$)/i.test(text)) {
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `🆔 شناسه عددی تلگرام تو:\n<code>${senderId}</code>\n\n${senderIsAdmin ? "👑 وضعیت: <b>ادمین فعال ✓</b>" : "برای فعال شدن حالت ادمین، این عدد را در Vercel در متغیر <code>ADMIN_IDS</code> ثبت کن."}`,
+          undefined,
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "myid", user_id: senderId, is_admin: senderIsAdmin });
+      }
+
+      if (/^\/admin(\s|@|$)/i.test(text)) {
+        if (!senderIsAdmin) {
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `⛔️ دسترسی ادمین برای شناسه <code>${senderId}</code> فعال نیست.\nاگر مالک ربات هستی، این عدد رو در متغیر <code>ADMIN_IDS</code> روی Vercel بذار.`,
+            undefined,
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "admin_denied" });
+        }
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({ catalog: { version: 1, updatedAt: 0, templates: [] } }));
+        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          [
+            "👑 <b>پنل ادمین TGS Color Studio</b>",
+            "",
+            `• قالب‌های جهانی فعال: <b>${catalog.templates.length}</b>`,
+            `• ذخیره دائمی گیت‌هاب: <b>${env.GITHUB_TOKEN ? "متصل ✓" : "نیاز به GITHUB_TOKEN ⚠"}</b>`,
+            "",
+            "<b>روش سریع افزودن قالب برای همه کاربران:</b>",
+            "1️⃣ یک استیکر متحرک رنگ‌شده (مثلاً اردک سفید) بفرست، بعد روی همان استیکر <b>Reply</b> کن و بنویس:",
+            "<code>این حالت رنگ سفید اردکه اضافه کن به قالب اردک</code>",
+            "یا کوتاه‌تر: <code>/addduck سفید</code>",
+            "",
+            "2️⃣ برای قالب عمومی در دسته‌های دیگر روی استیکر Reply کن:",
+            "<code>/addtpl نام قالب | نام دسته</code>",
+            "",
+            "3️⃣ داخل خود مینی‌اپ هم دکمه <b>«👑 انتشار برای همه»</b> برای تو فعال شده تا هر قالب دقیق یا Diff را مستقیم منتشر کنی.",
+          ].join("\n"),
+          {
+            inline_keyboard: [
+              [{ text: `📋 لیست و حذف قالب‌های جهانی (${catalog.templates.length})`, callback_data: "adm:list" }],
+              [{ text: "🎨 باز کردن استودیو (حالت ادمین)", web_app: { url: launchUrl } }],
+            ],
+          },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "admin_panel" });
+      }
+
+      if (senderIsAdmin && /^\/(tpls|templates)(\s|@|$)/i.test(text)) {
+        const { catalog } = await readGlobalCatalog(env, fetchImpl);
+        if (!catalog.templates.length) {
+          await sendMessage(env.BOT_TOKEN, chatId, "📋 هنوز هیچ قالب جهانی ثبت نشده است.", undefined, fetchImpl);
+          return c.json({ ok: true, handled: "admin_list_empty" });
+        }
+        const rows = catalog.templates.slice(0, 15).map((t) => [
+          { text: `🗑 حذف: ${t.name} (${t.group})`, callback_data: `adm:del:${t.id}`.slice(0, 64) },
+        ]);
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `📋 <b>قالب‌های جهانی فعال (${catalog.templates.length})</b>\nبرای حذف هر مورد روی دکمه‌اش بزن:`,
+          { inline_keyboard: rows },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "admin_list" });
+      }
+
+      if (senderIsAdmin && /^\/deltpl(?:@[A-Za-z0-9_]+)?\s+(.+)$/i.test(text)) {
+        const delId = text.replace(/^\/deltpl(?:@[A-Za-z0-9_]+)?\s+/i, "").trim();
+        const { removed } = await deleteGlobalTemplate(env, delId, fetchImpl);
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          removed ? `🗑 قالب جهانی <b>${escapeHtml(removed.name)}</b> با موفقیت حذف شد.` : "قالبی با این شناسه پیدا نشد.",
+          undefined,
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "admin_deleted", id: delId });
+      }
+
+      if (senderIsAdmin) {
+        const adminIntent = parseAdminTemplateIntent(text);
+        const targetTgs = extractTgsFileFromMessage(msg) || extractTgsFileFromMessage(msg.reply_to_message);
+        if (adminIntent && targetTgs) {
+          const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
+          if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
+          const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+          if (!upstream.ok) throw new Error(`خطای دانلود فایل از تلگرام (HTTP ${upstream.status})`);
+          const bytes = new Uint8Array(await upstream.arrayBuffer());
+          const lottie = await decompressTgsToLottie(bytes);
+          const addedBy = msg.from?.username ? `@${msg.from.username}` : String(senderId);
+          const tpl =
+            adminIntent.kind === "duck"
+              ? buildDuckTemplateFromLottie(lottie, { variantName: adminIntent.name, addedBy })
+              : buildPaletteTemplateFromLottie(lottie, { name: adminIntent.name, group: adminIntent.group, addedBy });
+          const { template: saved } = await upsertGlobalTemplate(env, tpl, fetchImpl);
+          const testUrl = buildMiniAppLink(miniAppBase, apiOrigin, adminIntent.kind === "duck" ? "UtyaDuck" : undefined);
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            formatTemplateSummaryHtml(saved),
+            {
+              inline_keyboard: [
+                [{ text: "🎨 تست فوری در استودیو", web_app: { url: testUrl } }],
+                [{ text: `🗑 حذف «${saved.name}»`, callback_data: `adm:del:${saved.id}`.slice(0, 64) }],
+              ],
+            },
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "admin_template_added", template_id: saved.id, kind: adminIntent.kind });
+        }
+        if (adminIntent && !targetTgs) {
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            "👑 برای استخراج خودکار رنگ‌ها، روی یک <b>استیکر متحرک (.tgs)</b> یا فایل <code>.tgs</code> <b>Reply</b> کن و همین پیام رو بفرست.",
+            undefined,
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "admin_missing_sticker" });
+        }
+      }
 
       const startDeepMatch = text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+pack_([A-Za-z][A-Za-z0-9_]{2,63})$/i);
       if (/^\/(start|help)(\s|@|$)/i.test(text) && !startDeepMatch) {
@@ -389,6 +634,7 @@ export function createApp(options: CreateAppOptions = {}) {
           `تعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
           "",
           "دکمه پایین رو بزن تا کل پک مستقیم توی استودیو باز بشه و رنگ‌آمیزی کنی:",
+          ...(senderIsAdmin ? ["", "👑 <i>ادمین: برای افزودن رنگ این استیکر برای همه، روی استیکر Reply کن و بنویس:</i> <code>/addduck سفید</code>"] : []),
         ].join("\n"),
         {
           inline_keyboard: [[{ text: `🎨 رنگ‌آمیزی این پک (${animatedCount})`, web_app: { url: packUrl } }]],
@@ -413,7 +659,22 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  app.get("/api/public/templates", async (c) => {
+    const env = getEnv(c);
+    try {
+      const { catalog } = await readGlobalCatalog(env, fetchImpl);
+      c.header("Cache-Control", "public, max-age=30");
+      return c.json({ ok: true, ...catalog });
+    } catch (err) {
+      return c.json(
+        { ok: true, version: 1, updatedAt: Date.now(), templates: [], warning: err instanceof Error ? err.message : "Read fallback" },
+        200
+      );
+    }
+  });
+
   app.use("/api/*", async (c, next) => {
+    if (c.req.path === "/api/public/templates") return next();
     const env = getEnv(c);
     if (!env.BOT_TOKEN) {
       return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
@@ -672,6 +933,115 @@ export function createApp(options: CreateAppOptions = {}) {
           ? (err.status as ContentfulStatusCode)
           : 502;
       return c.json({ ok: false, error: err instanceof Error ? err.message : "Failed to send sticker" }, status);
+    }
+  });
+
+
+  app.get("/api/admin/status", (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    return c.json({
+      ok: true,
+      user_id: auth.user.id,
+      is_admin: isAdminUser(env, auth.user.id),
+      storage_configured: Boolean(env.GITHUB_TOKEN),
+    });
+  });
+
+  app.post("/api/admin/templates", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    if (!isAdminUser(env, auth.user.id)) {
+      return c.json({ ok: false, error: "Forbidden: admin privileges required" }, 403);
+    }
+
+    let body: Partial<GlobalTemplate>;
+    try {
+      body = (await c.req.json()) as Partial<GlobalTemplate>;
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON body" }, 400);
+    }
+
+    const name = String(body.name || "").trim().slice(0, 60);
+    const group = String(body.group || "⭐ منتخب ادمین").trim().slice(0, 48);
+    if (!name) {
+      return c.json({ ok: false, error: "Template name is required" }, 400);
+    }
+
+    const mappings = Array.isArray(body.mappings)
+      ? body.mappings
+          .filter((m) => m && isValidHex(m.source) && isValidHex(m.target))
+          .slice(0, 32)
+          .map((m, idx) => ({
+            id: String(m.id || `m_${idx + 1}`),
+            source: normalizeHex(m.source),
+            target: normalizeHex(m.target),
+            tolerance: Math.max(1, Math.min(35, Number(m.tolerance ?? 3) || 3)),
+            enabled: m.enabled !== false,
+            label: String(m.label || "").slice(0, 48),
+          }))
+      : [];
+    const palette = Array.isArray(body.palette)
+      ? body.palette.filter((h) => isValidHex(h)).slice(0, 12).map((h) => normalizeHex(h))
+      : [];
+
+    if (!mappings.length && !palette.length) {
+      return c.json({ ok: false, error: "Template must include at least one color mapping or palette color" }, 400);
+    }
+
+    const mode = body.mode === "exact" || body.mode === "palette" || body.mode === "hybrid"
+      ? body.mode
+      : mappings.length > 0
+        ? "exact"
+        : "palette";
+
+    const id =
+      typeof body.id === "string" && /^cpt_global_[A-Za-z0-9_-]{3,60}$/.test(body.id)
+        ? body.id
+        : `cpt_global_web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const tpl: GlobalTemplate = {
+      id,
+      name,
+      shortLabel: body.shortLabel ? String(body.shortLabel).trim().slice(0, 20) : undefined,
+      group,
+      description: String(body.description || `قالب جهانی ${group}`).trim().slice(0, 180),
+      mode,
+      defaultTolerance: Math.max(1, Math.min(35, Number(body.defaultTolerance ?? (mode === "exact" ? 3 : 12)))),
+      previewType: body.previewType === "utya_duck" ? "utya_duck" : undefined,
+      previewColors: body.previewType === "utya_duck" && body.previewColors ? body.previewColors : undefined,
+      mappings,
+      palette,
+      adjustments: body.adjustments || { hue: 0, sat: 0, light: 0, contrast: 0 },
+      isGlobal: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      addedBy: auth.user.username ? `@${auth.user.username}` : String(auth.user.id),
+    };
+
+    try {
+      const { template, catalog } = await upsertGlobalTemplate(env, tpl, fetchImpl);
+      return c.json({ ok: true, template, total: catalog.templates.length });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "Save failed" }, 502);
+    }
+  });
+
+  app.delete("/api/admin/templates/:id", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    if (!isAdminUser(env, auth.user.id)) {
+      return c.json({ ok: false, error: "Forbidden: admin privileges required" }, 403);
+    }
+    const id = (c.req.param("id") || "").trim();
+    if (!id) return c.json({ ok: false, error: "Missing template id" }, 400);
+
+    try {
+      const { removed, catalog } = await deleteGlobalTemplate(env, id, fetchImpl);
+      if (!removed) return c.json({ ok: false, error: "Template not found" }, 404);
+      return c.json({ ok: true, deleted_id: id, total: catalog.templates.length });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "Delete failed" }, 502);
     }
   });
 

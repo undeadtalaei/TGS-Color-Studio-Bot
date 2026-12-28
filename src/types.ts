@@ -6,6 +6,10 @@ export interface AppEnv {
   PUBLIC_API_URL?: string;
   ALLOWED_ORIGINS?: string;
   INIT_DATA_MAX_AGE_SEC?: string;
+  ADMIN_IDS?: string;
+  GITHUB_TOKEN?: string;
+  GITHUB_REPO?: string;
+  GITHUB_BRANCH?: string;
 }
 
 export interface TelegramUser {
@@ -71,6 +75,7 @@ export interface TelegramMessage {
   caption_entities?: TelegramMessageEntity[];
   sticker?: TelegramSticker;
   document?: TelegramDocument;
+  reply_to_message?: TelegramMessage;
 }
 
 export interface TelegramInlineQuery {
@@ -80,8 +85,60 @@ export interface TelegramInlineQuery {
   offset: string;
 }
 
+export interface TelegramCallbackQuery {
+  id: string;
+  from: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
+}
+
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
   inline_query?: TelegramInlineQuery;
+  callback_query?: TelegramCallbackQuery;
+}
+
+export interface GlobalTemplateMapping {
+  id: string;
+  source: string;
+  target: string;
+  tolerance: number;
+  enabled: boolean;
+  label?: string;
+}
+
+export interface DuckPreviewColors {
+  body: string;
+  stroke: string;
+  highlight: string;
+  beak: string;
+  beakStroke: string;
+  beakHighlight: string;
+  mouth: string;
+}
+
+export interface GlobalTemplate {
+  id: string;
+  name: string;
+  shortLabel?: string;
+  group: string;
+  description: string;
+  mode: "exact" | "palette" | "hybrid";
+  defaultTolerance: number;
+  previewType?: "utya_duck";
+  previewColors?: DuckPreviewColors;
+  mappings: GlobalTemplateMapping[];
+  palette: string[];
+  adjustments?: { hue: number; sat: number; light: number; contrast: number };
+  isGlobal: true;
+  createdAt: number;
+  updatedAt?: number;
+  addedBy?: string;
+}
+
+export interface GlobalTemplatesCatalog {
+  version: number;
+  updatedAt: number;
+  templates: GlobalTemplate[];
 }

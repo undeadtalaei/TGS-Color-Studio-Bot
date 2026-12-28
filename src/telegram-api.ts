@@ -340,3 +340,23 @@ export async function getTelegramWebhookInfo(
     fetchImpl
   );
 }
+
+
+export async function sendTgsDocument(
+  botToken: string,
+  params: { chatId: number; bytes: Uint8Array; fileName: string; caption?: string },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const fd = new FormData();
+  fd.append("chat_id", String(params.chatId));
+  const safeName = (params.fileName || "sticker.tgs").replace(/[^A-Za-z0-9._-]/g, "_");
+  const finalName = safeName.toLowerCase().endsWith(".tgs") ? safeName : `${safeName}.tgs`;
+  const blob = new Blob([params.bytes as BlobPart], { type: "application/x-tgsticker" });
+  fd.append("document", blob, finalName);
+  if (params.caption) {
+    fd.append("caption", params.caption.slice(0, 1024));
+    fd.append("parse_mode", "HTML");
+  }
+  await callTelegramApi(botToken, "sendDocument", fd, fetchImpl);
+  return true;
+}

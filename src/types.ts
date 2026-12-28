@@ -53,6 +53,14 @@ export interface TelegramMessageEntity {
   custom_emoji_id?: string;
 }
 
+export interface TelegramDocument {
+  file_id: string;
+  file_unique_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   chat: { id: number; type: string };
@@ -60,7 +68,9 @@ export interface TelegramMessage {
   text?: string;
   caption?: string;
   entities?: TelegramMessageEntity[];
+  caption_entities?: TelegramMessageEntity[];
   sticker?: TelegramSticker;
+  document?: TelegramDocument;
 }
 
 export interface TelegramUpdate {

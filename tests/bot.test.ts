@@ -147,7 +147,7 @@ describe("HTTP API & Webhook routes", () => {
       if (url.endsWith("/getWebhookInfo")) {
         return new Response(JSON.stringify({ ok: true, result: { url: `${TEST_ENV.PUBLIC_API_URL}/webhook`, pending_update_count: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton")) {
+      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton") || url.endsWith("/sendDocument")) {
         return new Response(JSON.stringify({ ok: true, result: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -272,6 +272,50 @@ describe("HTTP API & Webhook routes", () => {
     expect(setupJson.ok).toBe(true);
     expect(setupJson.bot_username).toBe("TgsStudioTestBot");
     expect(setupJson.webhook_url.endsWith("/webhook")).toBe(true);
+
+    const fdSingle = new FormData();
+    fdSingle.append("file", new File([fakeTgs as BlobPart], "duck_neon.tgs", { type: "application/x-tgsticker" }));
+    fdSingle.append("filename", "duck_neon.tgs");
+    const sendRes = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/api/send-sticker`,
+      { method: "POST", headers: authHeader, body: fdSingle },
+      TEST_ENV
+    );
+    expect(sendRes.status).toBe(200);
+    const sendJson = (await sendRes.json()) as { ok: boolean; sent: boolean };
+    expect(sendJson.ok).toBe(true);
+    expect(sendJson.sent).toBe(true);
+    expect(calls.some((u) => u.endsWith("/sendDocument"))).toBe(true);
+
+    const docHook = await app.request(
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "super-secret-hook",
+        },
+        body: JSON.stringify({
+          update_id: 3,
+          message: {
+            message_id: 11,
+            chat: { id: 555001, type: "private" },
+            document: {
+              file_id: "BQACAgIAAxkBAA_doc_123456",
+              file_unique_id: "d1",
+              file_name: "custom_duck.tgs",
+              mime_type: "application/x-tgsticker",
+            },
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(docHook.status).toBe(200);
+    const docHookJson = (await docHook.json()) as { ok: boolean; handled: string };
+    expect(docHookJson.ok).toBe(true);
+    expect(docHookJson.handled).toBe("single_tgs_file");
+
 
   });
 });

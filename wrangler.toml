@@ -5,7 +5,7 @@ compatibility_date = "2025-12-01"
 [vars]
 MINI_APP_URL = "https://undeadtalaei.github.io/TGS-Color-Studio/"
 ALLOWED_ORIGINS = "https://undeadtalaei.github.io"
-INIT_DATA_MAX_AGE_SEC = "3600"
+INIT_DATA_MAX_AGE_SEC = "86400"
 
 # Set secrets via CLI before deploying:
 #   npx wrangler secret put BOT_TOKEN

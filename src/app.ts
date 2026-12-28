@@ -19,6 +19,7 @@ import {
   resolveBotUsername,
   getTelegramWebhookInfo,
   sendMessage,
+  sendTgsDocument,
   setTelegramMenuButton,
   setTelegramWebhook,
   TelegramApiError,
@@ -50,7 +51,7 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     MINI_APP_URL: bindings.MINI_APP_URL || procEnv.MINI_APP_URL || DEFAULT_MINI_APP_URL,
     PUBLIC_API_URL: bindings.PUBLIC_API_URL || procEnv.PUBLIC_API_URL || "",
     ALLOWED_ORIGINS: bindings.ALLOWED_ORIGINS || procEnv.ALLOWED_ORIGINS || DEFAULT_ORIGIN,
-    INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "3600",
+    INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "86400",
   };
 }
 
@@ -67,9 +68,19 @@ function resolveCorsOrigin(requestOrigin: string | undefined, allowedRaw: string
   return list[0] || DEFAULT_ORIGIN;
 }
 
-function buildMiniAppLink(miniAppUrl: string, apiOrigin: string, setName?: string): string {
+function buildMiniAppLink(
+  miniAppUrl: string,
+  apiOrigin: string,
+  opts?: string | { setName?: string; fileId?: string; fileName?: string }
+): string {
   const url = new URL(miniAppUrl || DEFAULT_MINI_APP_URL);
-  if (setName) url.searchParams.set("set", setName);
+  if (typeof opts === "string") {
+    if (opts) url.searchParams.set("set", opts);
+  } else if (opts) {
+    if (opts.setName) url.searchParams.set("set", opts.setName);
+    if (opts.fileId) url.searchParams.set("file", opts.fileId);
+    if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
+  }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
   return url.toString();
 }
@@ -101,7 +112,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.0.0",
+      version: "1.1.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -212,6 +223,8 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       let detectedSetName: string | null = null;
+      let singleFileId: string | null = null;
+      let singleFileName = "sticker.tgs";
 
       if (msg.sticker) {
         if (!msg.sticker.is_animated) {
@@ -224,11 +237,52 @@ export function createApp(options: CreateAppOptions = {}) {
           );
           return c.json({ ok: true, handled: "non_animated_sticker" });
         }
-        detectedSetName = msg.sticker.set_name || null;
+        if (msg.sticker.set_name) {
+          detectedSetName = msg.sticker.set_name;
+        } else if (msg.sticker.file_id) {
+          singleFileId = msg.sticker.file_id;
+          singleFileName = "sticker.tgs";
+        }
       }
 
-      if (!detectedSetName && Array.isArray(msg.entities)) {
-        const emojiIds = msg.entities
+      if (!detectedSetName && !singleFileId && msg.document) {
+        const docName = (msg.document.file_name || "").trim();
+        const isTgsDoc =
+          docName.toLowerCase().endsWith(".tgs") ||
+          msg.document.mime_type === "application/x-tgsticker";
+        if (isTgsDoc && msg.document.file_id) {
+          singleFileId = msg.document.file_id;
+          singleFileName = docName || "sticker.tgs";
+        }
+      }
+
+      if (singleFileId && !detectedSetName) {
+        const fileUrl = buildMiniAppLink(miniAppBase, apiOrigin, {
+          fileId: singleFileId,
+          fileName: singleFileName,
+        });
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          [
+            `🎨 <b>فایل متحرک دریافت شد:</b> <code>${escapeHtml(singleFileName)}</code>`,
+            "",
+            "دکمه پایین رو بزن تا همین استیکر مستقیم روی بوم استودیو باز بشه و رنگش رو عوض کنی:",
+          ].join("\n"),
+          {
+            inline_keyboard: [[{ text: "🎨 باز کردن این استیکر در استودیو", web_app: { url: fileUrl } }]],
+          },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "single_tgs_file", file_id: singleFileId });
+      }
+
+      const allEntities = [
+        ...(Array.isArray(msg.entities) ? msg.entities : []),
+        ...(Array.isArray(msg.caption_entities) ? msg.caption_entities : []),
+      ];
+      if (!detectedSetName && allEntities.length > 0) {
+        const emojiIds = allEntities
           .filter((e) => e.type === "custom_emoji" && e.custom_emoji_id)
           .map((e) => e.custom_emoji_id as string);
         if (emojiIds.length > 0) {
@@ -312,7 +366,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
     }
     const initDataRaw = extractInitDataFromHeader(c.req.header("Authorization"));
-    const maxAgeSec = Math.max(60, Number(env.INIT_DATA_MAX_AGE_SEC || "3600") || 3600);
+    const maxAgeSec = Math.max(60, Number(env.INIT_DATA_MAX_AGE_SEC || "86400") || 86400);
     const verified = await verifyTelegramInitData(initDataRaw, env.BOT_TOKEN, { maxAgeSec });
     if (!verified) {
       return c.json({ ok: false, error: "Unauthorized: invalid or expired Telegram initData" }, 401);
@@ -503,6 +557,52 @@ export function createApp(options: CreateAppOptions = {}) {
     } catch (err) {
       const status: ContentfulStatusCode = err instanceof TelegramApiError && err.status >= 400 && err.status < 500 ? (err.status as ContentfulStatusCode) : 502;
       return c.json({ ok: false, error: err instanceof Error ? err.message : "Publish failed" }, status);
+    }
+  });
+
+
+  app.post("/api/send-sticker", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    const userId = auth.user.id;
+
+    let fd: FormData;
+    try {
+      fd = await c.req.formData();
+    } catch {
+      return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
+    }
+
+    const entry = fd.get("file");
+    if (!entry || typeof entry === "string" || typeof (entry as Blob).arrayBuffer !== "function") {
+      return c.json({ ok: false, error: "A valid .tgs file in 'file' is required" }, 400);
+    }
+    const blob = entry as File;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const check = isValidTgsGzip(bytes);
+    if (!check.ok) {
+      return c.json({ ok: false, error: check.reason }, 400);
+    }
+    const fileName = String(fd.get("filename") || blob.name || "recolored.tgs").trim();
+
+    try {
+      await sendTgsDocument(
+        env.BOT_TOKEN,
+        {
+          chatId: userId,
+          bytes,
+          fileName,
+          caption: `✨ <b>استیکر رنگ‌آمیزی‌شده آماده است!</b>\n<code>${escapeHtml(fileName)}</code>`,
+        },
+        fetchImpl
+      );
+      return c.json({ ok: true, sent: true, filename: fileName });
+    } catch (err) {
+      const status: ContentfulStatusCode =
+        err instanceof TelegramApiError && err.status >= 400 && err.status < 500
+          ? (err.status as ContentfulStatusCode)
+          : 502;
+      return c.json({ ok: false, error: err instanceof Error ? err.message : "Failed to send sticker" }, status);
     }
   });
 

@@ -17,7 +17,10 @@ import {
   isValidTgsGzip,
   paceFloodControl,
   resolveBotUsername,
+  getTelegramWebhookInfo,
   sendMessage,
+  setTelegramMenuButton,
+  setTelegramWebhook,
   TelegramApiError,
   type FetchLike,
   type UploadStickerItem,
@@ -112,6 +115,49 @@ export function createApp(options: CreateAppOptions = {}) {
       configured: Boolean(env.BOT_TOKEN),
       timestamp: new Date().toISOString(),
     });
+  });
+
+
+  app.get("/setup", async (c) => {
+    const env = getEnv(c);
+    if (!env.BOT_TOKEN) {
+      return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
+    }
+    if (!env.WEBHOOK_SECRET) {
+      return c.json({ ok: false, error: "WEBHOOK_SECRET must be configured to use /setup" }, 500);
+    }
+    const provided = (c.req.query("secret") || c.req.header("X-Setup-Secret") || "").trim();
+    if (!provided || provided !== env.WEBHOOK_SECRET) {
+      return c.json({ ok: false, error: "Forbidden: invalid setup secret" }, 403);
+    }
+
+    const reqOrigin = new URL(c.req.url).origin;
+    const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
+    const webhookUrl = `${apiOrigin}/webhook`;
+    const menuUrl = buildMiniAppLink(env.MINI_APP_URL || DEFAULT_MINI_APP_URL, apiOrigin);
+
+    try {
+      const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
+      await setTelegramWebhook(env.BOT_TOKEN, { url: webhookUrl, secretToken: env.WEBHOOK_SECRET }, fetchImpl);
+      await setTelegramMenuButton(env.BOT_TOKEN, { text: "🎨 TGS Studio", url: menuUrl }, fetchImpl);
+      const info = await getTelegramWebhookInfo(env.BOT_TOKEN, fetchImpl);
+      return c.json({
+        ok: true,
+        bot_username: botUsername,
+        webhook_url: webhookUrl,
+        menu_button_url: menuUrl,
+        webhook_info: {
+          url: info.url || webhookUrl,
+          pending_update_count: info.pending_update_count ?? 0,
+          last_error_message: info.last_error_message || null,
+        },
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : "Setup failed" },
+        502
+      );
+    }
   });
 
   app.post("/webhook", async (c) => {

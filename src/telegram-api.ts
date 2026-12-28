@@ -294,3 +294,49 @@ export function escapeHtml(str: string): string {
 export async function paceFloodControl(ms = 180): Promise<void> {
   if (ms > 0) await sleep(ms);
 }
+
+
+export async function setTelegramWebhook(
+  botToken: string,
+  params: { url: string; secretToken?: string },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const body: Record<string, unknown> = {
+    url: params.url,
+    allowed_updates: ["message"],
+    drop_pending_updates: true,
+  };
+  if (params.secretToken) body.secret_token = params.secretToken;
+  return callTelegramApi<boolean>(botToken, "setWebhook", body, fetchImpl);
+}
+
+export async function setTelegramMenuButton(
+  botToken: string,
+  params: { text: string; url: string },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  return callTelegramApi<boolean>(
+    botToken,
+    "setChatMenuButton",
+    {
+      menu_button: {
+        type: "web_app",
+        text: params.text,
+        web_app: { url: params.url },
+      },
+    },
+    fetchImpl
+  );
+}
+
+export async function getTelegramWebhookInfo(
+  botToken: string,
+  fetchImpl: FetchLike = fetch
+): Promise<{ url?: string; pending_update_count?: number; last_error_message?: string }> {
+  return callTelegramApi<{ url?: string; pending_update_count?: number; last_error_message?: string }>(
+    botToken,
+    "getWebhookInfo",
+    {},
+    fetchImpl
+  );
+}

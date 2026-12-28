@@ -144,7 +144,10 @@ describe("HTTP API & Webhook routes", () => {
         return new Response(fakeTgs as BodyInit, { status: 200, headers: { "Content-Length": String(fakeTgs.byteLength) } });
       }
 
-      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage")) {
+      if (url.endsWith("/getWebhookInfo")) {
+        return new Response(JSON.stringify({ ok: true, result: { url: `${TEST_ENV.PUBLIC_API_URL}/webhook`, pending_update_count: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/createNewStickerSet") || url.endsWith("/addStickerToSet") || url.endsWith("/sendMessage") || url.endsWith("/setWebhook") || url.endsWith("/setChatMenuButton")) {
         return new Response(JSON.stringify({ ok: true, result: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -219,14 +222,14 @@ describe("HTTP API & Webhook routes", () => {
     expect(pub3.status).toBe(403);
 
     const badHook = await app.request(
-      "https://api.tgsstudio.local/webhook",
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ update_id: 1 }) },
       TEST_ENV
     );
     expect(badHook.status).toBe(403);
 
     const goodHook = await app.request(
-      "https://api.tgsstudio.local/webhook",
+      `${TEST_ENV.PUBLIC_API_URL}/webhook`,
       {
         method: "POST",
         headers: {
@@ -259,5 +262,16 @@ describe("HTTP API & Webhook routes", () => {
     expect(hookJson.handled).toBe("pack");
     expect(hookJson.set_name).toBe("UtyaDuck");
     expect(calls.some((u) => u.endsWith("/sendMessage"))).toBe(true);
+
+    const badSetup = await app.request(`${TEST_ENV.PUBLIC_API_URL}/setup?secret=wrong`, {}, TEST_ENV);
+    expect(badSetup.status).toBe(403);
+
+    const goodSetup = await app.request(`${TEST_ENV.PUBLIC_API_URL}/setup?secret=super-secret-hook`, {}, TEST_ENV);
+    expect(goodSetup.status).toBe(200);
+    const setupJson = (await goodSetup.json()) as { ok: boolean; bot_username: string; webhook_url: string };
+    expect(setupJson.ok).toBe(true);
+    expect(setupJson.bot_username).toBe("TgsStudioTestBot");
+    expect(setupJson.webhook_url.endsWith("/webhook")).toBe(true);
+
   });
 });

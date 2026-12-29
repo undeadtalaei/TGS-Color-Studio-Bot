@@ -2,7 +2,7 @@ import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js
 import type { FetchLike } from "./telegram-api.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-helium";
+const DEFAULT_GEMINI_MODEL = "gemini-hydrogen";
 const VALID_ROLES = new Set<AnatomyRole>([
   "body",
   "stroke",

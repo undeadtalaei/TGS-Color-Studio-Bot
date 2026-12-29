@@ -1,4 +1,4 @@
-import type { TelegramBotCommand, TelegramChatMember, TelegramInlineKeyboardMarkup, TelegramSticker, TelegramStickerSet } from "./types.js";
+import type { TelegramBotCommand, TelegramChatMember, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramSticker, TelegramStickerSet } from "./types.js";
 
 const TG_API_BASE = "https://api.telegram.org";
 const botUsernameCache = new Map<string, string>();
@@ -143,7 +143,7 @@ export async function sendMessage(
   replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>,
   fetchImpl: FetchLike = fetch,
   options?: { replyToMessageId?: number; messageThreadId?: number }
-): Promise<void> {
+): Promise<TelegramMessage | null> {
   const body: Record<string, unknown> = {
     chat_id: chatId,
     text,
@@ -155,7 +155,8 @@ export async function sendMessage(
   if (options?.replyToMessageId) {
     body.reply_parameters = { message_id: options.replyToMessageId, allow_sending_without_reply: true };
   }
-  await callTelegramApi(botToken, "sendMessage", body, fetchImpl);
+  const res = await callTelegramApi<TelegramMessage | boolean>(botToken, "sendMessage", body, fetchImpl);
+  return res && typeof res === "object" && "message_id" in res ? res : null;
 }
 
 export async function editMessageText(
@@ -234,7 +235,7 @@ export async function sendSticker(
     replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>;
   },
   fetchImpl: FetchLike = fetch
-): Promise<boolean> {
+): Promise<TelegramMessage | null> {
   const fd = new FormData();
   fd.append("chat_id", String(params.chatId));
   if (params.messageThreadId) fd.append("message_thread_id", String(params.messageThreadId));
@@ -250,8 +251,8 @@ export async function sendSticker(
   if (params.replyMarkup) {
     fd.append("reply_markup", JSON.stringify(params.replyMarkup));
   }
-  await callTelegramApi(botToken, "sendSticker", fd, fetchImpl);
-  return true;
+  const res = await callTelegramApi<TelegramMessage | boolean>(botToken, "sendSticker", fd, fetchImpl);
+  return res && typeof res === "object" && "message_id" in res ? res : null;
 }
 
 export async function setMyCommands(

@@ -819,13 +819,17 @@ export function analyzePackAnatomy(
         role = "protected";
         label = "گونه / دهان";
       } else if (sameFamily) {
-        if (cl.strokeCount > cl.fillCount || hsl.l <= bodyHsl.l - 17) {
+        const isBrighterThanBody = hsl.l >= bodyHsl.l + 5;
+        if (isBrighterThanBody && bodyHsl.l >= 24) {
+          role = "highlight";
+          label = "هایلایت بدنه";
+        } else if ((cl.strokeCount > cl.fillCount && hsl.l <= bodyHsl.l - 4) || hsl.l <= bodyHsl.l - 17) {
           role = "stroke";
           label = "دورخط بدنه";
         } else if (hsl.l <= bodyHsl.l - 6) {
           role = "shadow";
           label = "سایه بدنه";
-        } else if (hsl.l >= bodyHsl.l + 6) {
+        } else if (isBrighterThanBody) {
           role = "highlight";
           label = "هایلایت بدنه";
         } else {
@@ -914,11 +918,11 @@ function deriveTargetRolesFromTemplate(template: GlobalTemplate): RoleTargetPale
     highlight = normalizeHex(byHi.target);
   }
 
-  // Only override accent if the template explicitly recolors the beak/accent to a non-default color!
+  const isCustomPackTpl = template.previewType === "pack_custom" || Boolean(template.id?.startsWith("cpt_pack_"));
   const beakRule = rules.find((r) => normalizeHex(r.source) === UTYA_SOURCE.beak);
-  if (beakRule && normalizeHex(beakRule.target) !== UTYA_SOURCE.beak) {
+  if (beakRule && (isCustomPackTpl || normalizeHex(beakRule.target) !== UTYA_SOURCE.beak)) {
     accent = normalizeHex(beakRule.target);
-  } else if (pc?.beak && isValidHex(pc.beak) && normalizeHex(pc.beak) !== UTYA_SOURCE.beak) {
+  } else if (pc?.beak && isValidHex(pc.beak) && (isCustomPackTpl || normalizeHex(pc.beak) !== UTYA_SOURCE.beak)) {
     accent = normalizeHex(pc.beak);
   }
 
@@ -1089,8 +1093,12 @@ export function recolorLottieWithTemplate(
       maxDist: Math.max(18, Math.min(120, Number(m.tolerance || 3) * 8.5)),
     }));
 
-  // 1. Native exact match (e.g., Utya Duck templates on an Utya Duck sticker)
-  if (template.mode === "exact" && enabledRules.length > 0) {
+  // 1. Native exact match ONLY when template belongs to this exact pack (prevents cross-character color leakage!)
+  const samePackExact =
+    !packProfile ||
+    !template.targetPack ||
+    template.targetPack.trim().toLowerCase() === packProfile.setName.trim().toLowerCase();
+  if (template.mode === "exact" && enabledRules.length > 0 && samePackExact) {
     const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
       const rgb = hexToRgb(origHex);
       let bestTarget: string | null = null;
@@ -1121,7 +1129,7 @@ export function recolorLottieWithTemplate(
   return recolorLottieWithProfile(originalLottie, activeProfile, targets);
 }
 
-/** Shifts ONLY the character's anatomical body/stroke/shadow/highlight hues naturally, protecting eyes/mouth/props. */
+/** Shifts ONLY the character's own anatomical roles naturally — zero Duck/cross-pack color leakage. */
 export function recolorLottieRandom(
   originalLottie: Record<string, unknown>,
   hueShift?: number,
@@ -1153,30 +1161,43 @@ export function recolorLottieRandom(
   const newSat = bHsl.s < 16 ? 58 : clamp(bHsl.s, 42, 92);
   const newLight = bHsl.l > 88 ? 72 : bHsl.l < 22 ? 42 : bHsl.l;
   const newBodyHex = hslToHex(newHue, newSat, newLight);
+  const newStrokeHex = hslToHex((newHue + 6) % 360, Math.min(100, newSat + 6), Math.max(15, newLight - 24));
+  const newHiHex = hslToHex((newHue - 6 + 360) % 360, Math.max(14, newSat - 8), Math.min(95, newLight + 15));
+  const nbRgb = hexToRgb(newBodyHex);
+  const nsRgb = hexToRgb(newStrokeHex);
+  const newShadowHex = rgbToHex(
+    Math.round(nbRgb.r * 0.62 + nsRgb.r * 0.38),
+    Math.round(nbRgb.g * 0.62 + nsRgb.g * 0.38),
+    Math.round(nbRgb.b * 0.62 + nsRgb.b * 0.38)
+  );
 
-  const synthetic: GlobalTemplate = {
-    id: `rand_${shift}`,
-    name: `تصادفی ${shift}°`,
-    group: "Random",
-    description: "تغییر رنگ طبیعی تصادفی",
-    mode: "palette",
-    defaultTolerance: 3,
-    previewColors: {
-      body: newBodyHex,
-      stroke: hslToHex((newHue + 6) % 360, Math.min(100, newSat + 6), Math.max(15, newLight - 24)),
-      highlight: hslToHex((newHue - 6 + 360) % 360, Math.max(14, newSat - 8), Math.min(95, newLight + 15)),
-      beak: UTYA_SOURCE.beak,
-      beakStroke: UTYA_SOURCE.beakStroke,
-      beakHighlight: UTYA_SOURCE.beakHighlight,
-      mouth: UTYA_SOURCE.mouth,
-    },
-    mappings: [],
-    palette: [],
-    isGlobal: true,
-    createdAt: Date.now(),
-  };
+  // If the character has an accent part (e.g. cherry stem or duck beak), shift its own hue harmoniously
+  let accent: string | undefined;
+  let accentStroke: string | undefined;
+  let accentHighlight: string | undefined;
+  const accentParts = profile.parts.filter((p) => p.role === "accent");
+  if (accentParts.length > 0) {
+    const primaryAcc =
+      accentParts.slice().sort((a, b) => (b.fillCount - b.strokeCount) - (a.fillCount - a.strokeCount))[0];
+    const aRgb = hexToRgb(primaryAcc.hex);
+    const aHsl = rgbToHsl(aRgb.r, aRgb.g, aRgb.b);
+    const accHue = (newHue + 150) % 360;
+    const accSat = clamp(aHsl.s < 20 ? 68 : aHsl.s, 45, 95);
+    const accLight = clamp(aHsl.l, 38, 62);
+    accent = hslToHex(accHue, accSat, accLight);
+    accentStroke = hslToHex(accHue, Math.min(100, accSat + 6), Math.max(14, accLight - 24));
+    accentHighlight = hslToHex(accHue, Math.max(18, accSat - 8), Math.min(94, accLight + 22));
+  }
 
-  const res = recolorLottieWithTemplate(originalLottie, synthetic, profile);
+  const res = recolorLottieWithProfile(originalLottie, profile, {
+    body: newBodyHex,
+    stroke: newStrokeHex,
+    shadow: newShadowHex,
+    highlight: newHiHex,
+    accent,
+    accentStroke,
+    accentHighlight,
+  });
   return { lottie: res.lottie, mutations: res.mutations, hueShift: shift };
 }
 
@@ -1203,31 +1224,43 @@ export function recolorLottieWithHex(
   const hiHex = isVeryLight
     ? "#FFFFFF"
     : hslToHex((h - 6 + 360) % 360, Math.max(8, s - 8), Math.min(96, l + 16));
+  const sRgb = hexToRgb(strokeHex);
+  const shadowHex = isDark
+    ? hslToHex(h, s, Math.max(7, l - 6))
+    : rgbToHex(
+        Math.round(r * 0.62 + sRgb.r * 0.38),
+        Math.round(g * 0.62 + sRgb.g * 0.38),
+        Math.round(b * 0.62 + sRgb.b * 0.38)
+      );
 
-  const syntheticTemplate: GlobalTemplate = {
-    id: `hex_${baseHex.slice(1).toLowerCase()}`,
-    name: `رنگ ${baseHex}`,
-    group: "Custom Hex",
-    description: `تغییر رنگ طبیعی با کد ${baseHex}`,
-    mode: "palette",
-    defaultTolerance: 3,
-    previewColors: {
-      body: baseHex,
-      stroke: strokeHex,
-      highlight: hiHex,
-      beak: UTYA_SOURCE.beak,
-      beakStroke: UTYA_SOURCE.beakStroke,
-      beakHighlight: UTYA_SOURCE.beakHighlight,
-      mouth: UTYA_SOURCE.mouth,
-    },
-    mappings: [],
-    palette: [strokeHex, baseHex, hiHex],
-    isGlobal: true,
-    createdAt: Date.now(),
-  };
+  const profile =
+    packProfile ||
+    analyzePackAnatomy([originalLottie], {
+      setName: "auto_hex",
+      title: "Auto Hex",
+    });
 
-  const res = recolorLottieWithTemplate(originalLottie, syntheticTemplate, packProfile);
+  const res = recolorLottieWithProfile(originalLottie, profile, {
+    body: baseHex,
+    stroke: strokeHex,
+    shadow: shadowHex,
+    highlight: hiHex,
+  });
   return { lottie: res.lottie, mutations: res.mutations, hex: baseHex };
+}
+
+export function stripThemeCharacterPrefix(name: string, shortLabel?: string): string {
+  const cleanShort = (shortLabel || "").trim();
+  if (cleanShort) return cleanShort;
+  const s = String(name || "").trim();
+  if (!s) return "";
+  const bulletIdx = s.indexOf("•");
+  if (bulletIdx > 0 && bulletIdx < s.length - 1) {
+    const before = s.slice(0, bulletIdx).trim();
+    const after = s.slice(bulletIdx + 1).trim();
+    if (before !== "قرمز" && after.length >= 2) return after;
+  }
+  return s.replace(/^اردک\s+/u, "").trim() || s;
 }
 
 /** Fuzzy Persian/English matcher against global templates & presets for /c <query>. */
@@ -1558,4 +1591,56 @@ export function generateSpecializedTemplatesForPack(
       addedBy,
     };
   });
+}
+
+const RECIPE_ALIASES: Record<string, string[]> = {
+  red_blue: ["red_blue", "redblue", "red", "قرمز آبی", "قرمز • آبی", "قرمز", "قرمز و آبی"],
+  obsidian_gold: ["obsidian_gold", "obsidian", "آبسیدین طلایی", "آبسیدین", "مشکی طلایی", "سیاه طلایی"],
+  iridescent_chrome: ["iridescent_chrome", "chrome", "کروم یاسی", "کروم", "کروم هفت رنگ", "آینه ای"],
+  pearl_coral: ["pearl_coral", "pearl", "white", "مرواریدی", "سفید", "مرجانی"],
+  cyber_lime: ["cyber_lime", "lime", "نئون لایم", "لایم", "نئون سبز"],
+  sakura_mint: ["sakura_mint", "sakura", "mint", "ساکورا نعنا", "ساکورا", "صورتی نعنا"],
+  cobalt_gold: ["cobalt_gold", "cobalt", "کبالت طلایی", "کبالت", "آبی طلایی"],
+  galaxy_cyan: ["galaxy_cyan", "galaxy", "کهکشانی سیان", "کهکشانی", "بنفش سیان"],
+  gold_ruby: ["gold_ruby", "gold", "ruby", "طلایی یاقوتی", "طلایی", "یاقوتی"],
+  cyberpunk_pink: ["cyberpunk_pink", "cyberpunk", "cyber", "سایبرپانک", "سایبر"],
+  matrix_green: ["matrix_green", "matrix", "ماتریکس", "هکری"],
+  arctic_cobalt: ["arctic_cobalt", "arctic", "ice", "یخی قطبی", "یخی", "قطبی"],
+};
+
+function normThemeQuery(s: string | undefined): string {
+  return (s || "")
+    .toLowerCase()
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[•·\-_]/g, " ")
+    .replace(/[‌\s]+/g, " ")
+    .trim();
+}
+
+export function findCanonicalRecipeMatch(rawQuery: string): SpecializedPackRecipe | null {
+  const q = normThemeQuery(rawQuery);
+  if (!q) return null;
+  for (const rec of PACK_SPECIALIZED_RECIPES) {
+    if (normThemeQuery(rec.slug) === q || normThemeQuery(rec.shortLabel) === q) return rec;
+    const aliases = RECIPE_ALIASES[rec.slug] || [];
+    if (aliases.some((a) => normThemeQuery(a) === q)) return rec;
+  }
+  for (const rec of PACK_SPECIALIZED_RECIPES) {
+    const sl = normThemeQuery(rec.shortLabel);
+    const aliases = RECIPE_ALIASES[rec.slug] || [];
+    if (sl.includes(q) || q.includes(sl) || aliases.some((a) => normThemeQuery(a).includes(q))) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+export function buildSingleSpecializedTemplateForPack(
+  profile: PackProfile,
+  recipe: SpecializedPackRecipe,
+  addedBy = "ai"
+): GlobalTemplate {
+  const all = generateSpecializedTemplatesForPack(profile, addedBy);
+  return all.find((t) => t.id.endsWith(`_${recipe.slug}`)) || all[0];
 }

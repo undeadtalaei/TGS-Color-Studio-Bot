@@ -9,13 +9,14 @@ import type {
   TelegramInlineKeyboardMarkup,
 } from "./types.js";
 import { escapeHtml } from "./telegram-api.js";
+import { PACK_SPECIALIZED_RECIPES, stripThemeCharacterPrefix } from "./tgs-analyzer.js";
 
 /**
  * Semantic Telegram Bot API Colored Glass Buttons:
  * - primary (blue): Core studio launch / primary CTA
- * - success (green): Instant creation / quick test / positive confirmation
+ * - success (green): Instant creation / AI analysis / positive confirmation
  * - danger (red): Destructive actions (delete template)
- * - glass (omitted style): Transparent frosted glass for navigation, categories, back, secondary actions
+ * - glass (omitted style): Transparent frosted glass for navigation, themes, back, secondary actions
  */
 export function btnPrimary(
   text: string,
@@ -47,29 +48,29 @@ export function btnGlass(
 
 export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "start", description: "منوی اصلی و ورود به استودیو" },
-  { command: "duck", description: "مرور گالری قالب‌های اردک (۵۵+ رنگ)" },
-  { command: "templates", description: "لیست قالب‌های جهانی فعال" },
-  { command: "help", description: "راهنمای سریع در ۳ گام" },
+  { command: "ai", description: "تغییر رنگ هوشمند با ۱۲ تم اختصاصی یا تحلیل AI" },
+  { command: "templates", description: "گالری تم‌های اختصاصی پک‌ها" },
+  { command: "help", description: "راهنمای سریع کار با ربات" },
   { command: "myid", description: "نمایش شناسه عددی تلگرام" },
 ];
 
 export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
   ...DEFAULT_BOT_COMMANDS,
   { command: "admin", description: "پنل مدیریت ادمین" },
-  { command: "learn", description: "تحلیل و آموزش آناتومی یک پک به مغز ربات" },
-  { command: "packs", description: "مدیریت پک‌های شناخته‌شده در مغز ربات" },
+  { command: "learn", description: "تحلیل آناتومی پک و ساخت ۱۲ تم اختصاصی" },
+  { command: "packs", description: "مدیریت پک‌های شناخته‌شده در مغز AI" },
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
-  { command: "c", description: "تغییر رنگ فوری استیکر (تم گروه، نام رنگ یا #HEX)" },
-  { command: "r", description: "رنگ‌آمیزی تصادفی استیکر (ریپلای روی استیکر)" },
+  { command: "ai", description: "انتخاب از ۱۲ تم اختصاصی یا تحلیل پک با AI (ریپلای)" },
+  { command: "c", description: "اعمال سریع تم گروه، نام تم یا #HEX (ریپلای)" },
+  { command: "r", description: "تغییر رنگ تصادفی طبیعی روی نسخه اصلی (ریپلای)" },
   { command: "pack", description: "اطلاعات پک و ورود به استودیو" },
   { command: "grouppack", description: "مشاهده و افزودن پک مشترک گروه" },
   { command: "addtogroup", description: "افزودن استیکر به پک گروه (ادمین)" },
-  { command: "settheme", description: "تنظیم رنگ پیش‌فرض گروه (ادمین)" },
-  { command: "gsettings", description: "پنل تنظیمات ربات در گروه (ادمین)" },
-  { command: "duck", description: "گالری ۵۵+ قالب آماده اردک" },
-  { command: "help", description: "راهنمای سریع استفاده در گروه" },
+  { command: "settheme", description: "تنظیم تم پیش‌فرض گروه (ادمین)" },
+  { command: "gsettings", description: "پنل تنظیمات گروه و دسترسی AI (ادمین)" },
+  { command: "help", description: "راهنمای سریع در گروه" },
 ];
 
 /** In Telegram groups/supergroups, web_app buttons are rejected (BUTTON_TYPE_INVALID); always use url there. */
@@ -80,35 +81,55 @@ export function studioAction(
   return isGroup ? { url } : { web_app: { url } };
 }
 
+export const THEME_EMOJI_BY_SLUG: Record<string, string> = {
+  red_blue: "🔴",
+  obsidian_gold: "🖤",
+  iridescent_chrome: "🪞",
+  pearl_coral: "🤍",
+  cyber_lime: "💚",
+  sakura_mint: "🌸",
+  cobalt_gold: "🔷",
+  galaxy_cyan: "🌌",
+  gold_ruby: "👑",
+  cyberpunk_pink: "⚡",
+  matrix_green: "🟢",
+  arctic_cobalt: "❄️",
+};
+
 export const QUICK_RECOLOR_PRESETS: Array<{
   key: string;
+  recipeSlug: string;
   label: string;
+  pureLabel: string;
   matchIds: string[];
   matchKeywords: string[];
   fallback: GlobalTemplate;
 }> = [
   {
     key: "obsidian",
+    recipeSlug: "obsidian_gold",
     label: "🖤 آبسیدین طلایی",
-    matchIds: ["cpt_global_duck_v10_obsidian_gold"],
-    matchKeywords: ["آبسیدین"],
+    pureLabel: "آبسیدین طلایی",
+    matchIds: ["cpt_pack_utyaduck_obsidian_gold"],
+    matchKeywords: ["آبسیدین طلایی", "آبسیدین"],
     fallback: {
       id: "quick_obsidian",
-      name: "اردک آبسیدین طلایی",
-      shortLabel: "آبسیدین",
-      group: "🦆 اردک (Utya Duck)",
-      description: "آبسیدین مشکی با دورخط طلای ۲۴ عیار",
-      mode: "exact",
-      defaultTolerance: 3,
-      mappings: [
-        { id: "q1", source: "#FFD527", target: "#171412", tolerance: 3, enabled: true },
-        { id: "q2", source: "#FA9016", target: "#D4A138", tolerance: 3, enabled: true },
-        { id: "q3", source: "#FCEE21", target: "#9A7730", tolerance: 3, enabled: true },
-        { id: "q4", source: "#FF5D1F", target: "#F5C443", tolerance: 3, enabled: true },
-        { id: "q5", source: "#CF3502", target: "#9A6B11", tolerance: 3, enabled: true },
-        { id: "q6", source: "#FFB484", target: "#FFF6C4", tolerance: 3, enabled: true },
-        { id: "q7", source: "#7D0909", target: "#2E1B06", tolerance: 3, enabled: true },
-      ],
+      name: "آبسیدین طلایی",
+      shortLabel: "آبسیدین طلایی",
+      group: "🎨 ۱۲ تم اختصاصی AI",
+      description: "مشکی آبسیدین با دورخط و اکسنت طلای ۲۴ عیار",
+      mode: "palette",
+      defaultTolerance: 4,
+      previewColors: {
+        body: "#171412",
+        stroke: "#D4A138",
+        highlight: "#9A7730",
+        beak: "#F5C443",
+        beakStroke: "#9A6B11",
+        beakHighlight: "#FFF6C4",
+        mouth: "#2B1014",
+      },
+      mappings: [],
       palette: ["#171412", "#D4A138", "#F5C443", "#FFF6C4"],
       isGlobal: true,
       createdAt: 0,
@@ -116,26 +137,29 @@ export const QUICK_RECOLOR_PRESETS: Array<{
   },
   {
     key: "chrome",
-    label: "🪞 کروم",
-    matchIds: ["cpt_global_duck_v10_iridescent_chrome"],
-    matchKeywords: ["کروم"],
+    recipeSlug: "iridescent_chrome",
+    label: "🪞 کروم یاسی",
+    pureLabel: "کروم یاسی",
+    matchIds: ["cpt_pack_utyaduck_iridescent_chrome"],
+    matchKeywords: ["کروم یاسی", "کروم"],
     fallback: {
       id: "quick_chrome",
-      name: "اردک کروم هفت‌رنگ",
-      shortLabel: "کروم",
-      group: "🦆 اردک (Utya Duck)",
-      description: "کروم آینه‌ای با دورخط نیلی و نوک هولوگرام",
-      mode: "exact",
-      defaultTolerance: 3,
-      mappings: [
-        { id: "c1", source: "#FFD527", target: "#CFD9E8", tolerance: 3, enabled: true },
-        { id: "c2", source: "#FA9016", target: "#463E6B", tolerance: 3, enabled: true },
-        { id: "c3", source: "#FCEE21", target: "#E8FFFE", tolerance: 3, enabled: true },
-        { id: "c4", source: "#FF5D1F", target: "#C89BFF", tolerance: 3, enabled: true },
-        { id: "c5", source: "#CF3502", target: "#5B3782", tolerance: 3, enabled: true },
-        { id: "c6", source: "#FFB484", target: "#FFF0FB", tolerance: 3, enabled: true },
-        { id: "c7", source: "#7D0909", target: "#1E1736", tolerance: 3, enabled: true },
-      ],
+      name: "کروم یاسی",
+      shortLabel: "کروم یاسی",
+      group: "🎨 ۱۲ تم اختصاصی AI",
+      description: "کروم آینه‌ای با دورخط نیلی و اکسنت یاسی هولوگرام",
+      mode: "palette",
+      defaultTolerance: 4,
+      previewColors: {
+        body: "#CFD9E8",
+        stroke: "#463E6B",
+        highlight: "#E8FFFE",
+        beak: "#C89BFF",
+        beakStroke: "#5B3782",
+        beakHighlight: "#FFF0FB",
+        mouth: "#2B1014",
+      },
+      mappings: [],
       palette: ["#463E6B", "#CFD9E8", "#C89BFF", "#E8FFFE"],
       isGlobal: true,
       createdAt: 0,
@@ -143,76 +167,89 @@ export const QUICK_RECOLOR_PRESETS: Array<{
   },
   {
     key: "white",
-    label: "🤍 سفید",
-    matchIds: ["cpt_global_duck_my7spleb_cbk79l", "cpt_global_duck_v10_pearl_white"],
-    matchKeywords: ["سفید", "مرواریدی"],
+    recipeSlug: "pearl_coral",
+    label: "🤍 مرواریدی",
+    pureLabel: "مرواریدی",
+    matchIds: ["cpt_pack_utyaduck_pearl_coral"],
+    matchKeywords: ["مرواریدی", "سفید"],
     fallback: {
       id: "quick_white",
-      name: "اردک سفید",
-      shortLabel: "سفید",
-      group: "🦆 اردک (Utya Duck)",
-      description: "اردک سفید شفاف",
-      mode: "exact",
-      defaultTolerance: 3,
-      mappings: [
-        { id: "w1", source: "#FFD527", target: "#FFFFFF", tolerance: 3, enabled: true },
-        { id: "w2", source: "#FA9016", target: "#CCCCCC", tolerance: 3, enabled: true },
-        { id: "w3", source: "#FCEE21", target: "#FFFFFF", tolerance: 3, enabled: true },
-      ],
-      palette: ["#CCCCCC", "#F1F5F9", "#FFFFFF"],
+      name: "مرواریدی",
+      shortLabel: "مرواریدی",
+      group: "🎨 ۱۲ تم اختصاصی AI",
+      description: "سفید مرواریدی خالص با اکسنت مرجانی زنده",
+      mode: "palette",
+      defaultTolerance: 4,
+      previewColors: {
+        body: "#F4F7FA",
+        stroke: "#94A3B8",
+        highlight: "#FFFFFF",
+        beak: "#FF5D1F",
+        beakStroke: "#C23608",
+        beakHighlight: "#FFB484",
+        mouth: "#2B1014",
+      },
+      mappings: [],
+      palette: ["#94A3B8", "#F4F7FA", "#FFFFFF"],
       isGlobal: true,
       createdAt: 0,
     },
   },
   {
     key: "lime",
+    recipeSlug: "cyber_lime",
     label: "💚 نئون لایم",
-    matchIds: ["cpt_global_duck_v10_cyber_neon_lime"],
+    pureLabel: "نئون لایم",
+    matchIds: ["cpt_pack_utyaduck_cyber_lime"],
     matchKeywords: ["نئون لایم", "لایم"],
     fallback: {
       id: "quick_lime",
-      name: "اردک نئون لایم",
+      name: "نئون لایم",
       shortLabel: "نئون لایم",
-      group: "🦆 اردک (Utya Duck)",
-      description: "تمام نئون لایم سایبری",
-      mode: "exact",
-      defaultTolerance: 3,
-      mappings: [
-        { id: "l1", source: "#FFD527", target: "#A3E635", tolerance: 3, enabled: true },
-        { id: "l2", source: "#FA9016", target: "#3F6212", tolerance: 3, enabled: true },
-        { id: "l3", source: "#FCEE21", target: "#ECFCCB", tolerance: 3, enabled: true },
-        { id: "l4", source: "#FF5D1F", target: "#84CC16", tolerance: 3, enabled: true },
-        { id: "l5", source: "#CF3502", target: "#365314", tolerance: 3, enabled: true },
-        { id: "l6", source: "#FFB484", target: "#D9F99D", tolerance: 3, enabled: true },
-        { id: "l7", source: "#7D0909", target: "#1A2E05", tolerance: 3, enabled: true },
-      ],
-      palette: ["#3F6212", "#84CC16", "#A3E635", "#ECFCCB"],
+      group: "🎨 ۱۲ تم اختصاصی AI",
+      description: "سبز نئون لایم سایبری با کنتراست تمیز",
+      mode: "palette",
+      defaultTolerance: 4,
+      previewColors: {
+        body: "#A3E635",
+        stroke: "#3F6212",
+        highlight: "#ECFCCB",
+        beak: "#22C55E",
+        beakStroke: "#14532D",
+        beakHighlight: "#BBF7D0",
+        mouth: "#2B1014",
+      },
+      mappings: [],
+      palette: ["#3F6212", "#22C55E", "#A3E635", "#ECFCCB"],
       isGlobal: true,
       createdAt: 0,
     },
   },
   {
     key: "cyber",
+    recipeSlug: "cyberpunk_pink",
     label: "⚡ سایبرپانک",
-    matchIds: ["cpt_global_duck_col50_44_cyberpunk_2077"],
+    pureLabel: "سایبرپانک",
+    matchIds: ["cpt_pack_utyaduck_cyberpunk_pink"],
     matchKeywords: ["سایبرپانک"],
     fallback: {
       id: "quick_cyber",
-      name: "اردک سایبرپانک",
+      name: "سایبرپانک",
       shortLabel: "سایبرپانک",
-      group: "🦆 اردک (Utya Duck)",
-      description: "زرد نئون سایبرپانک با نوک سرخابی برقی",
-      mode: "exact",
-      defaultTolerance: 3,
-      mappings: [
-        { id: "y1", source: "#FFD527", target: "#FCEE09", tolerance: 3, enabled: true },
-        { id: "y2", source: "#FA9016", target: "#581C87", tolerance: 3, enabled: true },
-        { id: "y3", source: "#FCEE21", target: "#FEF9C3", tolerance: 3, enabled: true },
-        { id: "y4", source: "#FF5D1F", target: "#FF007F", tolerance: 3, enabled: true },
-        { id: "y5", source: "#CF3502", target: "#831843", tolerance: 3, enabled: true },
-        { id: "y6", source: "#FFB484", target: "#FBCFE8", tolerance: 3, enabled: true },
-        { id: "y7", source: "#7D0909", target: "#3B0764", tolerance: 3, enabled: true },
-      ],
+      group: "🎨 ۱۲ تم اختصاصی AI",
+      description: "زرد نئون سایبرپانک با اکسنت سرخابی برقی",
+      mode: "palette",
+      defaultTolerance: 4,
+      previewColors: {
+        body: "#FCEE09",
+        stroke: "#581C87",
+        highlight: "#FEF9C3",
+        beak: "#FF007F",
+        beakStroke: "#831843",
+        beakHighlight: "#FBCFE8",
+        mouth: "#2B1014",
+      },
+      mappings: [],
       palette: ["#581C87", "#FF007F", "#FCEE09", "#FEF9C3"],
       isGlobal: true,
       createdAt: 0,
@@ -226,8 +263,8 @@ const GALLERY_CATS: Array<{ id: GalleryCategory; label: string }> = [
   { id: "all", label: "همه" },
   { id: "metal", label: "متالیک" },
   { id: "neon", label: "نئون و خاص" },
-  { id: "cool", label: "آبی و سبز" },
-  { id: "warm", label: "گرم و پاستل" },
+  { id: "cool", label: "سرد" },
+  { id: "warm", label: "گرم" },
 ];
 
 export function filterTemplatesByCategory(
@@ -236,17 +273,17 @@ export function filterTemplatesByCategory(
 ): GlobalTemplate[] {
   if (cat === "all") return templates;
   return templates.filter((t) => {
-    const hay = `${t.id} ${t.name} ${t.description}`.toLowerCase();
+    const hay = `${t.id} ${t.name} ${t.shortLabel || ""} ${t.description}`.toLowerCase();
     if (cat === "metal") {
-      return /(chrome|pearl|obsidian|gold|titanium|silver|bronze|graphite|champagne|rose_gold|platinum|کروم|مروارید|آبسیدین|طلا|تیتانیوم|نقره|برنز|گرافیت|سفید|شبح)/.test(hay);
+      return /(chrome|pearl|obsidian|gold|titanium|silver|bronze|graphite|کروم|مروارید|آبسیدین|طلا|سفید)/.test(hay);
     }
     if (cat === "neon") {
-      return /(neon|cyber|vapor|joker|matrix|lava|aurora|ultra|magenta|mecha|نئون|سایبر|ویپر|جوکر|ماتریکس|آتشفشان|شفق|فرابنفش|سرخابی|رباتیک)/.test(hay);
+      return /(neon|cyber|matrix|lime|galaxy|نئون|سایبر|ماتریکس|لایم|کهکشانی)/.test(hay);
     }
     if (cat === "cool") {
-      return /(blue|ice|teal|navy|sapphire|emerald|matcha|mint|olive|jade|forest|sage|violet|lavender|indigo|آبی|یخی|فیروزه|سرمه|یاقوت|زمرد|ماچا|نعنا|زیتون|یشمی|جنگلی|بنفش|یاسی|کهکشانی)/.test(hay);
+      return /(blue|ice|cobalt|arctic|cyan|mint|آبی|یخی|کبالت|قطبی|سیان|نعنا)/.test(hay);
     }
-    return /(sakura|coral|burgundy|strawberry|watermelon|peach|terracotta|chocolate|caramel|amber|sand|cream|orchid|taro|plum|ساکورا|مرجانی|زرشکی|توت|هندوانه|هلو|تراکوتا|شکلات|کارامل|کهربا|شنی|کرم|ارکیده|تارو|آلویی)/.test(hay);
+    return /(sakura|coral|red|ruby|gold|ساکورا|مرجانی|قرمز|یاقوتی|طلایی)/.test(hay);
   });
 }
 
@@ -254,27 +291,30 @@ export function buildHomeScreen(params: {
   launchUrl: string;
   duckUrl: string;
   templateCount: number;
+  profileCount?: number;
   isAdmin: boolean;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
-  const countBadge = params.templateCount > 0 ? `${params.templateCount}` : "۵۵+";
+  const packBadge = params.profileCount && params.profileCount > 0 ? params.profileCount : 2;
+  const tplBadge = params.templateCount > 0 ? params.templateCount : 24;
   const text = [
     "✨ <b>TGS Color Studio</b>",
-    "<i>استودیو حرفه‌ای رنگ‌آمیزی استیکر و ایموجی متحرک (.tgs)</i>",
+    "<i>استودیو هوشمند رنگ‌آمیزی استیکر متحرک (.tgs) با آناتومی AI</i>",
     "",
-    "• هر <b>استیکر متحرک</b> یا <b>لینک پک</b> را همین‌جا بفرست تا یا <b>فوری داخل چت</b> رنگش کنم، یا کل پک را یکجا توی استودیو بسازم.",
-    `• کتابخانه زنده: <b>${countBadge} قالب آماده</b> + موتور OKLCH هم‌خانواده`,
+    "• هر <b>استیکر متحرک</b> یا <b>لینک پک</b> را بفرست تا با ۱۲ تم اختصاصی همان کرکتر رنگش کنم.",
+    `• 🧠 پک‌های شناخته‌شده: <b>${packBadge}</b>  ·  🎨 تم‌های اختصاصی: <b>${tplBadge}</b>`,
+    "• روی هر استیکر (حتی رنگ‌شده!) ریپلای کن <code>/ai</code> تا همیشه از روی <b>نسخه اصلی</b> رنگ شود.",
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = [
     [btnPrimary("🎨 باز کردن استودیو", { web_app: { url: params.launchUrl } })],
     [btnSuccess("🦆 تست سریع با پک اردک (UtyaDuck)", { web_app: { url: params.duckUrl } })],
     [
-      btnGlass(`🗂️ گالری قالب‌ها (${countBadge})`, { callback_data: "nav:ducks:all:0" }),
+      btnGlass(`🗂️ گالری تم‌ها (${tplBadge})`, { callback_data: "nav:ducks:all:0" }),
       btnGlass("📦 پک‌های محبوب", { callback_data: "nav:packs" }),
     ],
     [
       btnGlass("🔎 اشتراک Inline", { switch_inline_query: "" }),
-      btnGlass("❓ راهنمای سریع", { callback_data: "nav:help" }),
+      btnGlass("❓ راهنما", { callback_data: "nav:help" }),
     ],
   ];
 
@@ -292,14 +332,14 @@ export function buildHelpScreen(launchUrl: string): {
   const text = [
     "❓ <b>راهنمای سریع TGS Color Studio</b>",
     "",
-    "<b>۱. تغییر رنگ فوری داخل همین چت</b>",
-    "هر استیکر متحرکی را فوروارد کن ➔ روی یکی از دکمه‌های رنگ فوری (مثل آبسیدین، کروم یا تصادفی) بزن تا در ۲ ثانیه استیکر رنگ‌شده را بفرستم.",
+    "<b>۱. رنگ‌آمیزی هوشمند با ۱۲ تم اختصاصی</b>",
+    "روی هر استیکر متحرک ریپلای کن <code>/ai</code> تا تمام ۱۲ تم اختصاصی آن کرکتر باز شود، یا مستقیم بنویس <code>/ai سایبرپانک</code>.",
     "",
-    "<b>۲. ساخت پک کامل در استودیو</b>",
-    "لینک پک (<code>t.me/addstickers/...</code>) را بفرست یا از استودیو با موتور <b>🧬 هم‌خانواده IP</b> کل پک را با یک کلیک رنگ‌آمیزی و مستقیم در تلگرام منتشر کن.",
+    "<b>۲. تغییر رنگ بدون افت کیفیت (Source-of-Truth)</b>",
+    "حتی اگر روی استیکرِ ازپیش‌رنگ‌شده ریپلای بزنی و تم دیگری بخواهی، ربات خودکار سراغ <b>نسخه خام اصلی</b> می‌رود.",
     "",
-    "<b>۳. اشتراک در گروه‌ها (Inline)</b>",
-    "در هر چتی نام ربات را تایپ کن (مثلاً <code>@Bot آبسیدین</code>) تا کارت آماده قالب یا پک را بفرستی.",
+    "<b>۳. یادگیری پک‌های جدید در گروه و پی‌وی</b>",
+    "اگر استیکر ناشناخته باشد، دکمه <b>🧠 تحلیل با AI</b> می‌آید تا دقیقاً همان ۱۲ تم استاندارد را مخصوص آن کرکتر بسازد.",
   ].join("\n");
 
   return {
@@ -307,7 +347,7 @@ export function buildHelpScreen(launchUrl: string): {
     replyMarkup: {
       inline_keyboard: [
         [btnPrimary("🎨 ورود به استودیو", { web_app: { url: launchUrl } })],
-        [btnGlass("↩️ بازگشت به منوی اصلی", { callback_data: "nav:home" })],
+        [btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })],
       ],
     },
   };
@@ -318,16 +358,16 @@ export function buildQuickPacksScreen(
   launchUrl: string
 ): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const packs = [
-    { name: "UtyaDuck", label: "🦆 اردک معروف (UtyaDuck)" },
-    { name: "TgDuck", label: "🐤 اردک تلگرام (TgDuck)" },
+    { name: "UtyaDuck", label: "🦆 اردک (UtyaDuck)" },
+    { name: "HotCherry", label: "🍒 گیلاس (HotCherry)" },
     { name: "AnimatedEmojies", label: "✨ ایموجی‌های متحرک" },
     { name: "PepeAnimated", label: "🐸 پپه متحرک" },
   ];
 
   const text = [
-    "📦 <b>پک‌های محبوب برای شروع سریع</b>",
+    "📦 <b>پک‌های آماده برای شروع سریع</b>",
     "",
-    "یکی از پک‌های زیر را انتخاب کن تا مستقیم در استودیو بارگذاری شود، یا لینک هر پک دلخواهی را همین‌جا در چت بفرست:",
+    "یکی از پک‌ها را انتخاب کن یا لینک هر پک متحرک دلخواهی را همین‌جا بفرست:",
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = [
@@ -361,15 +401,14 @@ export function buildDuckGalleryScreen(params: {
 
   const catLabel = GALLERY_CATS.find((c) => c.id === params.cat)?.label || "همه";
   const text = [
-    `🗂️ <b>گالری قالب‌های جهانی (${filtered.length} قالب)</b>`,
-    `دسته: <b>${escapeHtml(catLabel)}</b> • صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b>`,
+    `🗂️ <b>گالری تم‌های اختصاصی (${filtered.length})</b>`,
+    `دسته: <b>${escapeHtml(catLabel)}</b> · صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b>`,
     "",
-    "روی هر قالب بزن تا فرمول رنگ‌ها و دکمه اعمال مستقیمش را ببینی:",
+    "<i>روی هر تم بزن تا فرمول دقیق آن را ببینی:</i>",
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = [];
 
-  // Category filter row (compact transparent glass pills, active marked with •)
   rows.push(
     GALLERY_CATS.slice(0, 3).map((c) =>
       btnGlass(c.id === params.cat ? `• ${c.label}` : c.label, {
@@ -385,13 +424,13 @@ export function buildDuckGalleryScreen(params: {
     )
   );
 
-  // 2-column template buttons (use global index so callback_data stays tiny & safe under 64 bytes)
   for (let i = 0; i < slice.length; i += 2) {
     const pair = slice.slice(i, i + 2);
     rows.push(
       pair.map((t) => {
         const globalIdx = params.allTemplates.findIndex((x) => x.id === t.id);
-        const label = (t.shortLabel || t.name.replace(/^اردک\s*/u, "")).slice(0, 18);
+        const pure = stripThemeCharacterPrefix(t.name, t.shortLabel);
+        const label = (params.isGroup ? pure : t.name).slice(0, 20);
         return btnGlass(`🎨 ${label}`, {
           callback_data: `nav:tpl:${globalIdx}:${params.cat}:${safePage}`,
         });
@@ -399,7 +438,6 @@ export function buildDuckGalleryScreen(params: {
     );
   }
 
-  // Pagination row
   if (totalPages > 1) {
     const navRow: TelegramInlineKeyboardButton[] = [];
     if (safePage > 0) {
@@ -414,7 +452,7 @@ export function buildDuckGalleryScreen(params: {
 
   const isGroup = Boolean(params.isGroup);
   rows.push([
-    btnPrimary("🦆 باز کردن در استودیو", studioAction(params.duckUrl, isGroup)),
+    btnPrimary("🎨 باز کردن استودیو", studioAction(params.duckUrl, isGroup)),
     isGroup
       ? btnGlass("✖️ بستن", { callback_data: "nav:close" })
       : btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" }),
@@ -432,46 +470,146 @@ export function buildTemplateDetailScreen(params: {
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const t = params.template;
   const pc = t.previewColors;
+  const displayName = params.isGroup ? stripThemeCharacterPrefix(t.name, t.shortLabel) : t.name;
   const lines = [
-    `🎨 <b>${escapeHtml(t.name)}</b>`,
+    `🎨 <b>${escapeHtml(displayName)}</b>`,
     `<i>${escapeHtml(t.description || t.group)}</i>`,
     "",
   ];
   if (pc) {
     lines.push(
-      `• بدنه: <code>${escapeHtml(pc.body)}</code>`,
-      `• دورخط: <code>${escapeHtml(pc.stroke)}</code>`,
-      `• هایلایت: <code>${escapeHtml(pc.highlight)}</code>`,
-      `• نوک: <code>${escapeHtml(pc.beak)}</code>`
+      `• بدنه: <code>${escapeHtml(pc.body)}</code>  ·  دورخط: <code>${escapeHtml(pc.stroke)}</code>`,
+      `• هایلایت: <code>${escapeHtml(pc.highlight)}</code>  ·  اکسنت: <code>${escapeHtml(pc.beak)}</code>`
     );
   } else if (t.mappings.length > 0) {
     for (const m of t.mappings.slice(0, 5)) {
       lines.push(`• <code>${escapeHtml(m.source)}</code> ➔ <code>${escapeHtml(m.target)}</code>`);
     }
   }
-  lines.push("", "برای اعمال روی کل پک اردک، استودیو را باز کن یا یک استیکر اردک همین‌جا بفرست:");
+  lines.push("", `برای اعمال سریع در چت: روی استیکر ریپلای کن <code>/ai ${escapeHtml(stripThemeCharacterPrefix(t.name, t.shortLabel))}</code>`);
 
   return {
     text: lines.join("\n"),
     replyMarkup: {
       inline_keyboard: [
-        [btnPrimary("🎨 اعمال روی پک اردک در استودیو", studioAction(params.duckUrl, Boolean(params.isGroup)))],
+        [btnPrimary("🎨 باز کردن پک در استودیو", studioAction(params.duckUrl, Boolean(params.isGroup)))],
         [
-          btnGlass("📤 اشتراک این تم", { switch_inline_query: t.shortLabel || t.name }),
-          btnGlass("↩️ برگشت به گالری", { callback_data: `nav:ducks:${params.backCat}:${params.backPage}` }),
+          btnGlass("📤 اشتراک تم", { switch_inline_query: stripThemeCharacterPrefix(t.name, t.shortLabel) }),
+          btnGlass("↩️ گالری", { callback_data: `nav:ducks:${params.backCat}:${params.backPage}` }),
         ],
       ],
     },
   };
 }
 
+/**
+ * Full 12-theme clean picker for /ai on a known pack (Group & Private).
+ * Buttons ALWAYS show ONLY the clean theme name (e.g. "⚡ سایبرپانک"), never a character prefix!
+ */
+export function buildAiKnownPackPickerScreen(params: {
+  profile: PackProfile;
+  originKey: string;
+  studioUrl: string;
+  isGroup: boolean;
+  justLearned?: boolean;
+  visionNote?: string;
+}): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const icon = params.profile.icon || "✨";
+  const statusBadge = params.justLearned
+    ? "✅ <b>تحلیل AI کامل شد و ۱۲ تم اختصاصی ساخته شد</b>"
+    : "🧠 <b>پک شناخته‌شده — ۱۲ تم اختصاصی آماده است</b>";
+
+  const lines = [
+    `${icon} <b>${escapeHtml(params.profile.title)}</b>`,
+    statusBadge,
+  ];
+  if (params.visionNote) {
+    lines.push(`<i>${escapeHtml(params.visionNote)}</i>`);
+  }
+  lines.push(
+    "",
+    "یک تم را انتخاب کن یا مستقیم با ریپلای بنویس: <code>/ai سایبرپانک</code>"
+  );
+
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  for (let i = 0; i < PACK_SPECIALIZED_RECIPES.length; i += 2) {
+    const pair = PACK_SPECIALIZED_RECIPES.slice(i, i + 2);
+    rows.push(
+      pair.map((rec) => {
+        const em = THEME_EMOJI_BY_SLUG[rec.slug] || "🎨";
+        return btnGlass(`${em} ${rec.shortLabel}`, {
+          callback_data: `ai:tpl:${params.originKey}:${rec.slug}`.slice(0, 64),
+        });
+      })
+    );
+  }
+
+  rows.push([
+    btnSuccess("🎲 تصادفی هماهنگ", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
+    btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
+  ]);
+  if (params.isGroup) {
+    rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
+  }
+
+  return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
+}
+
+/**
+ * Clean unknown-pack prompt for /ai when a sticker's pack is not yet learned.
+ */
+export function buildAiUnknownPackScreen(params: {
+  packTitle: string;
+  setName?: string;
+  originKey: string;
+  requestedSlug?: string;
+  requestedLabel?: string;
+  canAnalyze: boolean;
+  aiAdminsOnly: boolean;
+  studioUrl: string;
+  isGroup: boolean;
+}): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const lines = [
+    `🧩 <b>پک ناشناخته: ${escapeHtml(params.packTitle)}</b>`,
+    "این کرکتر هنوز در مغز AI ثبت نشده و تم اختصاصی ندارد.",
+  ];
+  if (params.requestedLabel) {
+    lines.push(`🎯 تم درخواستی پس از تحلیل: <b>${escapeHtml(params.requestedLabel)}</b>`);
+  }
+  lines.push("");
+  if (params.canAnalyze) {
+    lines.push("دکمه زیر را بزن تا AI آناتومی کرکتر را بخواند و دقیقاً همان <b>۱۲ تم استاندارد</b> را برایش بسازد:");
+  } else if (params.aiAdminsOnly) {
+    lines.push("🛡 تحلیل پک‌های جدید در این گروه فعلاً برای <b>ادمین‌ها</b> فعال است (از <code>/gsettings</code> قابل تغییر است).");
+  }
+
+  const learnCb = params.requestedSlug
+    ? `ai:learn:${params.originKey}:${params.requestedSlug}`.slice(0, 64)
+    : `ai:learn:${params.originKey}`.slice(0, 64);
+
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  if (params.canAnalyze) {
+    rows.push([btnSuccess("🧠 تحلیل با AI و ساخت ۱۲ تم", { callback_data: learnCb })]);
+  }
+  rows.push([
+    btnGlass("🎲 تصادفی هوشمند", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
+    btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
+  ]);
+  if (params.isGroup) {
+    rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
+  }
+
+  return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
+}
+
 export function buildStickerActionKeyboard(params: {
   primaryLabel: string;
   primaryUrl: string;
   hasInstantRecolor: boolean;
-  isDuckPack?: boolean;
+  originKey?: string;
   packQuickButtons?: Array<{ label: string; callbackData: string }>;
   adminLearnSetName?: string;
+  showAiLearnKey?: string;
 }): TelegramInlineKeyboardMarkup {
   const rows: TelegramInlineKeyboardButton[][] = [
     [btnPrimary(params.primaryLabel, { web_app: { url: params.primaryUrl } })],
@@ -479,38 +617,39 @@ export function buildStickerActionKeyboard(params: {
 
   if (params.hasInstantRecolor) {
     const customBtns = params.packQuickButtons || [];
+    const randCb = params.originKey ? `rc:orig:${params.originKey}:random` : "rc:random";
     if (customBtns.length > 0) {
       const top = customBtns.slice(0, 5).map((b) => btnGlass(b.label, { callback_data: b.callbackData }));
-      top.push(btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }));
+      top.push(btnSuccess("🎲 تصادفی", { callback_data: randCb }));
       for (let i = 0; i < top.length; i += 3) {
         rows.push(top.slice(i, i + 3));
       }
-    } else if (params.isDuckPack) {
-      rows.push([
-        btnGlass("🖤 آبسیدین", { callback_data: "rc:obsidian" }),
-        btnGlass("🪞 کروم", { callback_data: "rc:chrome" }),
-        btnGlass("🤍 سفید", { callback_data: "rc:white" }),
-      ]);
-      rows.push([
-        btnGlass("💚 نئون لایم", { callback_data: "rc:lime" }),
-        btnGlass("⚡ سایبرپانک", { callback_data: "rc:cyber" }),
-        btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }),
-      ]);
+      if (params.originKey) {
+        rows.push([
+          btnGlass("🎨 نمایش همه ۱۲ تم اختصاصی", { callback_data: `ai:menu:${params.originKey}`.slice(0, 64) }),
+        ]);
+      }
     } else {
-      // Unlearned / non-duck pack without specialized templates yet: never leak Duck presets onto it!
-      rows.push([btnSuccess("🎲 رنگ‌آمیزی تصادفی طبیعی", { callback_data: "rc:random" })]);
+      if (params.showAiLearnKey) {
+        rows.push([
+          btnSuccess("🧠 تحلیل با AI و ساخت ۱۲ تم", {
+            callback_data: `ai:learn:${params.showAiLearnKey}`.slice(0, 64),
+          }),
+        ]);
+      }
+      rows.push([btnSuccess("🎲 رنگ‌آمیزی تصادفی طبیعی", { callback_data: randCb })]);
     }
   }
 
-  if (params.adminLearnSetName) {
+  if (params.adminLearnSetName && !params.showAiLearnKey) {
     rows.push([
-      btnSuccess("🧠 تحلیل و ساخت قالب تخصصی این پک (ادمین)", {
+      btnSuccess("🧠 تحلیل و تنظیم آناتومی (ادمین)", {
         callback_data: `lrn:go:${params.adminLearnSetName}`.slice(0, 64),
       }),
     ]);
   }
   rows.push([
-    btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
+    btnGlass("🗂️ گالری تم‌ها", { callback_data: "nav:ducks:all:0" }),
     btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" }),
   ]);
 
@@ -519,24 +658,29 @@ export function buildStickerActionKeyboard(params: {
 
 export function buildRecoloredStickerKeyboard(
   studioUrl: string,
-  isGroup = false
+  isGroup = false,
+  originKey?: string
 ): TelegramInlineKeyboardMarkup {
+  const randCb = originKey ? `rc:orig:${originKey}:random` : "rc:random";
+  const themeRow: TelegramInlineKeyboardButton[] = [
+    btnSuccess("🎲 رندوم بعدی", { callback_data: randCb }),
+  ];
+  if (originKey) {
+    themeRow.push(btnGlass("🎨 تغییر تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }));
+  }
+
   if (isGroup) {
     return {
       inline_keyboard: [
-        [
-          btnSuccess("🎲 رندوم بعدی", { callback_data: "rc:random" }),
-          btnPrimary("🎨 استودیو", { url: studioUrl }),
-        ],
+        themeRow,
+        [btnPrimary("🎨 استودیو", { url: studioUrl })],
       ],
     };
   }
   return {
     inline_keyboard: [
-      [
-        btnSuccess("🎲 رنگ تصادفی دیگر", { callback_data: "rc:random" }),
-        btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } }),
-      ],
+      themeRow,
+      [btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } })],
     ],
   };
 }
@@ -546,18 +690,17 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "✨ <b>TGS Color Studio به گروه اضافه شد!</b>",
+    "✨ <b>TGS Color Studio به گروه اضافه شد</b>",
     "<i>حالت ضداسپم فعال است — فقط روی دستورات صریح پاسخ می‌دهم.</i>",
     "",
-    "<b>دستورات کاربردی اعضا (با Reply روی استیکر متحرک .tgs):</b>",
-    "• <code>/c آبسیدین</code> یا <code>/c #FF2E63</code> — تغییر رنگ فوری",
-    "• <code>/r</code> — تولید نسخه تصادفی هماهنگ",
-    "• <code>/pack</code> و <code>/grouppack</code> — بررسی پک و پک مشترک گروه",
+    "<b>دستورات اعضای گروه (با ریپلای روی استیکر متحرک .tgs):</b>",
+    "• <code>/ai</code> — منوی ۱۲ تم اختصاصی پک (یا تحلیل پک جدید با AI)",
+    "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم روی نسخه خام اصلی",
+    "• <code>/c</code> یا <code>/c #FF2E63</code> — تم پیش‌فرض گروه یا کد رنگ دلخواه",
+    "• <code>/r</code> — رنگ تصادفی هماهنگ بدون نشت رنگ پک‌های دیگر",
     "",
-    "<b>امکانات ادمین‌های گروه:</b>",
-    "• <code>/settheme آبسیدین</code> — تعیین تم اختصاصی گروه",
-    "• <code>/addtogroup</code> — ساخت پک استیکر مشترک گروه",
-    "• <code>/gsettings</code> — پنل تنظیمات و ضداسپم",
+    "<b>مدیریت گروه (ادمین‌ها):</b>",
+    "• <code>/settheme سایبرپانک</code> · <code>/addtogroup</code> · <code>/gsettings</code>",
   ].join("\n");
 
   return {
@@ -565,13 +708,10 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
     replyMarkup: {
       inline_keyboard: [
         [
-          btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
-          btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
+          btnPrimary("🎨 استودیو", { url: studioUrl }),
+          btnGlass("⚙️ تنظیمات گروه", { callback_data: "gs:open" }),
         ],
-        [
-          btnGlass("⚙️ تنظیمات گروه (ادمین)", { callback_data: "gs:open" }),
-          btnGlass("✖️ بستن", { callback_data: "nav:close" }),
-        ],
+        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
       ],
     },
   };
@@ -582,19 +722,18 @@ export function buildGroupHelpScreen(studioUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "🎨 <b>راهنمای استفاده از TGS Color Studio در گروه</b>",
+    "🎨 <b>راهنمای TGS Color Studio در گروه</b>",
     "",
-    "روی هر <b>استیکر متحرک (.tgs)</b> ریپلای کن و یکی از این‌ها را بفرست:",
-    "• <code>/c</code> — اعمال تم پیش‌فرض گروه (یا باز کردن انتخابگر رنگ)",
-    "• <code>/c آبسیدین</code> یا <code>/c سایبرپانک</code> — اعمال یکی از ۵۵ قالب",
-    "• <code>/c #FF2E63</code> — تغییر رنگ با کد Hex دلخواه",
-    "• <code>/r</code> — رنگ‌آمیزی تصادفی فوری",
-    "• <code>/pack</code> و <code>/grouppack</code> — پک استیکر و پک مشترک گروه",
+    "روی هر <b>استیکر متحرک (.tgs)</b> ریپلای کن:",
+    "• <code>/ai</code> — نمایش ۱۲ تم اختصاصی پک یا تحلیل پک جدید با AI",
+    "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم (حتی روی استیکر رنگ‌شده ➔ از نسخه اصلی!)",
+    "• <code>/c</code> — اعمال تم گروه یا کد رنگ <code>/c #FF2E63</code>",
+    "• <code>/r</code> — رنگ تصادفی هماهنگ با آناتومی همان کرکتر",
+    "• <code>/pack</code> و <code>/grouppack</code> — اطلاعات پک و پک مشترک گروه",
     "",
-    "<b>مخصوص ادمین‌های گروه:</b>",
-    "• <code>/settheme آبسیدین</code> (یا <code>/settheme off</code>) — رنگ سازمانی گروه",
-    "• <code>/addtogroup</code> — افزودن استیکر به پک مشترک گروه",
-    "• <code>/gsettings</code> — پنل تنظیمات گروه",
+    "<b>ادمین‌های گروه:</b>",
+    "• <code>/settheme سایبرپانک</code> (یا <code>/settheme off</code>)",
+    "• <code>/addtogroup</code> · <code>/gsettings</code>",
   ].join("\n");
 
   return {
@@ -602,13 +741,10 @@ export function buildGroupHelpScreen(studioUrl: string): {
     replyMarkup: {
       inline_keyboard: [
         [
-          btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
-          btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
-        ],
-        [
+          btnPrimary("🎨 استودیو", { url: studioUrl }),
           btnGlass("⚙️ تنظیمات گروه", { callback_data: "gs:open" }),
-          btnGlass("✖️ بستن", { callback_data: "nav:close" }),
         ],
+        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
       ],
     },
   };
@@ -618,32 +754,43 @@ export function buildGroupSettingsScreen(
   settings: GroupSettings,
   studioUrl: string
 ): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const cleanThemeLabel = settings.defaultTheme
+    ? stripThemeCharacterPrefix(settings.defaultTheme.label)
+    : "";
   const themeText = settings.defaultTheme
-    ? `<b>${escapeHtml(settings.defaultTheme.label)}</b>`
-    : "تنظیم‌نشده (منوی سریع)";
+    ? `<b>${escapeHtml(cleanThemeLabel)}</b>`
+    : "تنظیم‌نشده";
   const packText = settings.groupPack
     ? `<b>${escapeHtml(settings.groupPack.title)}</b> (${settings.groupPack.count} استیکر)`
-    : "هنوز ساخته نشده (روی استیکر ریپلای کن: <code>/addtogroup</code>)";
+    : "ساخته‌نشده (<code>/addtogroup</code>)";
+  const aiAdminsOnly = settings.aiAdminsOnly !== false;
 
   const text = [
     "⚙️ <b>تنظیمات گروه — TGS Color Studio</b>",
-    "<i>فقط ادمین‌های گروه می‌توانند این تنظیمات را تغییر دهند.</i>",
+    "<i>تغییر تنظیمات فقط برای ادمین‌های گروه مجاز است.</i>",
     "",
     `• وضعیت ربات: <b>${settings.enabled ? "روشن ✓" : "خاموش ⛔️"}</b>`,
-    `• سطح دسترسی: <b>${settings.adminsOnly ? "فقط ادمین‌ها 🛡" : "همه اعضا 👥"}</b>`,
-    `• فاصله ضداسپم (Cooldown): <b>${settings.cooldownSec} ثانیه</b>`,
-    `• تم اختصاصی گروه (<code>/c</code>): ${themeText}`,
+    `• دسترسی دستورات: <b>${settings.adminsOnly ? "فقط ادمین‌ها 🛡" : "همه اعضا 👥"}</b>`,
+    `• تحلیل AI پک جدید: <b>${aiAdminsOnly ? "فقط ادمین‌ها 🛡" : "همه اعضا 👥"}</b>`,
+    `• ضداسپم (Cooldown): <b>${settings.cooldownSec} ثانیه</b>`,
+    `• تم پیش‌فرض گروه: ${themeText}`,
     `• پک مشترک گروه: ${packText}`,
   ].join("\n");
 
   const cdOptions = [5, 8, 15, 30];
+  const curQ = (settings.defaultTheme?.query || "").trim();
   const rows: TelegramInlineKeyboardButton[][] = [
     [
       settings.enabled
-        ? btnSuccess("✅ ربات روشن است", { callback_data: "gs:toggle_on" })
-        : btnDanger("⛔️ ربات خاموش است", { callback_data: "gs:toggle_on" }),
-      btnGlass(settings.adminsOnly ? "🛡 فقط ادمین‌ها" : "👥 همه اعضا", {
+        ? btnSuccess("✅ روشن", { callback_data: "gs:toggle_on" })
+        : btnDanger("⛔️ خاموش", { callback_data: "gs:toggle_on" }),
+      btnGlass(settings.adminsOnly ? "🛡 دستور: ادمین‌ها" : "👥 دستور: همه", {
         callback_data: "gs:toggle_admins",
+      }),
+    ],
+    [
+      btnGlass(aiAdminsOnly ? "🧠 تحلیل AI: فقط ادمین‌ها" : "🧠 تحلیل AI: همه اعضا", {
+        callback_data: "gs:toggle_ai_admins",
       }),
     ],
     cdOptions.map((sec) =>
@@ -652,9 +799,13 @@ export function buildGroupSettingsScreen(
       })
     ),
     [
-      btnGlass(settings.defaultTheme?.query === "آبسیدین" ? "• 🖤 آبسیدین" : "🖤 آبسیدین", { callback_data: "gs:theme:obsidian" }),
-      btnGlass(settings.defaultTheme?.query === "کروم" ? "• 🪞 کروم" : "🪞 کروم", { callback_data: "gs:theme:chrome" }),
-      btnGlass(settings.defaultTheme?.query === "نئون لایم" ? "• 💚 لایم" : "💚 لایم", { callback_data: "gs:theme:lime" }),
+      btnGlass(curQ === "سایبرپانک" ? "• ⚡ سایبرپانک" : "⚡ سایبرپانک", { callback_data: "gs:theme:cyber" }),
+      btnGlass(curQ === "آبسیدین طلایی" || curQ === "آبسیدین" ? "• 🖤 آبسیدین" : "🖤 آبسیدین", { callback_data: "gs:theme:obsidian" }),
+      btnGlass(curQ === "کروم یاسی" || curQ === "کروم" ? "• 🪞 کروم" : "🪞 کروم", { callback_data: "gs:theme:chrome" }),
+    ],
+    [
+      btnGlass(curQ === "نئون لایم" ? "• 💚 نئون لایم" : "💚 نئون لایم", { callback_data: "gs:theme:lime" }),
+      btnGlass(curQ === "ماتریکس" ? "• 🟢 ماتریکس" : "🟢 ماتریکس", { callback_data: "gs:theme:matrix" }),
       btnGlass("✖️ بدون تم", { callback_data: "gs:theme:clear" }),
     ],
   ];
@@ -679,9 +830,9 @@ export function buildGroupPackCard(
 ): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const text = [
     `📦 <b>پک مشترک گروه: ${escapeHtml(pack.title)}</b>`,
-    `تعداد استیکرهای ثبت‌شده: <b>${pack.count}</b> استیکر متحرک (.tgs)`,
+    `تعداد استیکرها: <b>${pack.count}</b> استیکر متحرک (.tgs)`,
     "",
-    "ادمین‌ها می‌توانند با ریپلای <code>/addtogroup</code> روی هر استیکر رنگ‌شده جدید، آن را به همین پک اضافه کنند.",
+    "ادمین‌ها می‌توانند با ریپلای <code>/addtogroup</code> روی هر استیکر جدید آن را به این پک اضافه کنند.",
   ].join("\n");
 
   return {
@@ -698,21 +849,30 @@ export function buildGroupPackCard(
   };
 }
 
-export function buildGroupQuickPickerKeyboard(studioUrl: string): TelegramInlineKeyboardMarkup {
+export function buildGroupQuickPickerKeyboard(
+  studioUrl: string,
+  originKey?: string
+): TelegramInlineKeyboardMarkup {
+  const cb = (slug: string, legacy: string) =>
+    originKey ? `ai:tpl:${originKey}:${slug}`.slice(0, 64) : `rc:${legacy}`;
+  const rndCb = originKey ? `ai:rnd:${originKey}`.slice(0, 64) : "rc:random";
   return {
     inline_keyboard: [
       [
-        btnGlass("🖤 آبسیدین", { callback_data: "rc:obsidian" }),
-        btnGlass("🪞 کروم", { callback_data: "rc:chrome" }),
-        btnGlass("🤍 سفید", { callback_data: "rc:white" }),
+        btnGlass("⚡ سایبرپانک", { callback_data: cb("cyberpunk_pink", "cyber") }),
+        btnGlass("🖤 آبسیدین", { callback_data: cb("obsidian_gold", "obsidian") }),
+        btnGlass("🪞 کروم یاسی", { callback_data: cb("iridescent_chrome", "chrome") }),
       ],
       [
-        btnGlass("💚 لایم", { callback_data: "rc:lime" }),
-        btnGlass("⚡ سایبرپانک", { callback_data: "rc:cyber" }),
-        btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }),
+        btnGlass("💚 نئون لایم", { callback_data: cb("cyber_lime", "lime") }),
+        btnGlass("🤍 مرواریدی", { callback_data: cb("pearl_coral", "white") }),
+        btnSuccess("🎲 تصادفی", { callback_data: rndCb }),
       ],
+      ...(originKey
+        ? [[btnGlass("🎨 نمایش همه ۱۲ تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) })]]
+        : []),
       [
-        btnPrimary("🎨 باز کردن در استودیو", { url: studioUrl }),
+        btnPrimary("🎨 استودیو", { url: studioUrl }),
         btnGlass("✖️ بستن", { callback_data: "nav:close" }),
       ],
     ],
@@ -730,24 +890,24 @@ export function buildAdminHomeScreen(params: {
   const text = [
     "👑 <b>پنل مدیریت ادمین — TGS Color Studio</b>",
     "",
-    `• نسخه ربات: <code>v${escapeHtml(params.botVersion)}</code>`,
-    `• 🧠 پک‌های شناخته‌شده در مغز ربات: <b>${pCount}</b>`,
-    `• 🎨 قالب‌های جهانی فعال: <b>${params.templateCount}</b>`,
+    `• نسخه: <code>v${escapeHtml(params.botVersion)}</code>`,
+    `• 🧠 پک‌های شناخته‌شده در مغز AI: <b>${pCount}</b>`,
+    `• 🎨 تم‌های اختصاصی منتشرشده: <b>${params.templateCount}</b>`,
     `• همگام‌سازی گیت‌هاب: <b>${params.hasGithubToken ? "متصل ✓" : "نیاز به GITHUB_TOKEN ⚠"}</b>`,
     "",
-    "<b>آموزش پک جدید به ربات (آناتومی دقیق):</b>",
-    "• بنویس <code>/learn لینک_یا_اسم_پک</code> یا روی هر استیکر متحرک ریپلای کن <code>/learn</code>",
-    "• ربات تا ۶ استیکر پک را تحلیل می‌کند، اجزای ثابت (چشم، گونه، دهان) را جدا می‌کند و با تست زنده ذخیره می‌کند.",
+    "<b>آموزش پک جدید:</b>",
+    "• <code>/learn لینک_یا_اسم_پک</code> یا ریپلای <code>/learn</code> روی استیکر",
+    "• یا در گروه با ریپلای <code>/ai</code> روی هر استیکر جدید",
   ].join("\n");
 
   return {
     text,
     replyMarkup: {
       inline_keyboard: [
-        [btnPrimary("🎨 باز کردن استودیو (حالت ادمین)", { web_app: { url: params.launchUrl } })],
+        [btnPrimary("🎨 استودیو (حالت ادمین)", { web_app: { url: params.launchUrl } })],
         [btnSuccess(`🧠 مغز آناتومی پک‌ها (${pCount})`, { callback_data: "lrn:list:0" })],
         [
-          btnGlass(`📋 مدیریت قالب‌ها (${params.templateCount})`, { callback_data: "adm:list:0" }),
+          btnGlass(`📋 مدیریت تم‌ها (${params.templateCount})`, { callback_data: "adm:list:0" }),
           btnGlass("🩺 وضعیت سلامت", { callback_data: "adm:health" }),
         ],
         [btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })],
@@ -767,16 +927,16 @@ export function buildAdminListScreen(
 
   if (templates.length === 0) {
     return {
-      text: "📋 هنوز هیچ قالب جهانی ثبت نشده است.",
+      text: "📋 هنوز هیچ تم اختصاصی‌ای ثبت نشده است.",
       replyMarkup: {
-        inline_keyboard: [[btnGlass("↩️ بازگشت به پنل ادمین", { callback_data: "nav:admin" })]],
+        inline_keyboard: [[btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" })]],
       },
     };
   }
 
   const text = [
-    `📋 <b>مدیریت قالب‌های جهانی (${templates.length})</b>`,
-    `صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b> — برای حذف هر قالب روی آن بزن (با تأیید دو مرحله‌ای):`,
+    `📋 <b>مدیریت تم‌های اختصاصی (${templates.length})</b>`,
+    `صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b> — برای حذف روی تم بزن:`,
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = slice.map((t, localIdx) => {
@@ -792,7 +952,7 @@ export function buildAdminListScreen(
     rows.push(navRow);
   }
 
-  rows.push([btnGlass("↩️ بازگشت به پنل ادمین", { callback_data: "nav:admin" })]);
+  rows.push([btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" })]);
   return { text, replyMarkup: { inline_keyboard: rows } };
 }
 
@@ -801,9 +961,9 @@ export function buildAdminConfirmDeleteScreen(
   backPage: number
 ): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const text = [
-    "⚠️ <b>تأیید حذف قالب جهانی</b>",
+    "⚠️ <b>تأیید حذف تم</b>",
     "",
-    `آیا مطمئنی می‌خواهی قالب <b>${escapeHtml(template.name)}</b> را برای همه کاربران حذف کنی؟`,
+    `آیا مطمئنی می‌خواهی <b>${escapeHtml(template.name)}</b> را برای همه حذف کنی؟`,
     `شناسه: <code>${escapeHtml(template.id)}</code>`,
   ].join("\n");
 
@@ -862,7 +1022,7 @@ export function buildPackLearnEditorScreen(
 
   const lines = [
     `${badge} — ${escapeHtml(profile.icon || "✨")} <b>${escapeHtml(profile.title)}</b>`,
-    `📦 پک: <code>${escapeHtml(profile.setName)}</code> • نمونه: <b>${profile.sampleCount}</b> استیکر`,
+    `📦 پک: <code>${escapeHtml(profile.setName)}</code> · نمونه: <b>${profile.sampleCount}</b> استیکر`,
   ];
 
   if (profile.visionSummary) {
@@ -887,12 +1047,12 @@ export function buildPackLearnEditorScreen(
   if (!manualMode) {
     lines.push(
       "",
-      "<i>اگر خروجی تست طبیعی و تمیز است، فقط دکمه آبی زیر را بزن تا ۱۲ قالب تخصصی همین پک خودکار ساخته و منتشر شود:</i>"
+      "<i>اگر خروجی تست تمیز است، دکمه آبی را بزن تا ۱۲ تم اختصاصی هم‌رنگ با بقیه کرکترها ساخته و منتشر شود:</i>"
     );
   } else {
     lines.push(
       "",
-      "<i>حالت ویرایش دستی باز است — روی هر رنگ بزن تا نقشش عوض شود:</i>"
+      "<i>حالت ویرایش دستی — روی هر رنگ بزن تا نقشش عوض شود:</i>"
     );
   }
 
@@ -900,15 +1060,15 @@ export function buildPackLearnEditorScreen(
 
   if (!manualMode) {
     rows.push([
-      btnPrimary("✨ عالیه — ذخیره + ساخت ۱۲ قالب تخصصی", { callback_data: "lrn:gen" }),
+      btnPrimary("✨ ذخیره + ساخت ۱۲ تم اختصاصی", { callback_data: "lrn:gen" }),
     ]);
     rows.push([
-      btnSuccess("🧪 تست قرمز • آبی", { callback_data: "lrn:test:red_blue" }),
-      btnGlass("🧪 تست آبسیدین", { callback_data: "lrn:test:obsidian" }),
-      btnGlass("🧪 تست کروم", { callback_data: "lrn:test:chrome" }),
+      btnSuccess("🧪 قرمز • آبی", { callback_data: "lrn:test:red_blue" }),
+      btnGlass("🧪 آبسیدین", { callback_data: "lrn:test:obsidian" }),
+      btnGlass("🧪 کروم", { callback_data: "lrn:test:chrome" }),
     ]);
     rows.push([
-      btnGlass(profile.visionAnalyzed ? "👁 تحلیل مجدد با AI" : "👁 تحلیل هوشمند با AI", {
+      btnGlass(profile.visionAnalyzed ? "👁 تحلیل مجدد AI" : "👁 تحلیل بینایی AI", {
         callback_data: "lrn:vision",
       }),
       btnGlass("🛠 اصلاح دستی رنگ‌ها", { callback_data: "lrn:manual" }),
@@ -934,14 +1094,14 @@ export function buildPackLearnEditorScreen(
       }),
     ]);
     rows.push([
-      btnPrimary("✨ ذخیره + ساخت ۱۲ قالب تخصصی", { callback_data: "lrn:gen" }),
+      btnPrimary("✨ ذخیره + ساخت ۱۲ تم", { callback_data: "lrn:gen" }),
       btnSuccess("💾 فقط ذخیره", { callback_data: "lrn:save" }),
     ]);
     rows.push([btnGlass("↩️ نمای ساده", { callback_data: "lrn:manual" })]);
   }
 
   rows.push([
-    btnGlass("🧠 پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
+    btnGlass("🧠 پک‌های شناخته‌شده", { callback_data: "lrn:list:0" }),
     btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" }),
   ]);
 
@@ -958,22 +1118,17 @@ export function buildAdminLearnedPacksScreen(
   const slice = profiles.slice(safePage * perPage, (safePage + 1) * perPage);
 
   const text = [
-    `🧠 <b>مغز آناتومی پک‌های شناخته‌شده (${profiles.length} پک)</b>`,
-    `صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b>`,
-    "",
-    "هر پکی اینجا ثبت شود، ربات و وب‌اپ هر دو دقیقاً می‌دانند بدنه، دورخط، سایه و اجزای ثابتش چیستند و هنگام رنگ‌آمیزی کاملاً طبیعی درمی‌آید.",
-    "",
-    "<i>برای افزودن پک جدید:</i> <code>/learn لینک_یا_اسم_پک</code> یا ریپلای <code>/learn</code> روی یک استیکر.",
+    `🧠 <b>مغز آناتومی پک‌ها (${profiles.length} پک شناخته‌شده)</b>`,
+    "روی هر پک بزن تا آناتومی‌اش را ببینی، ویرایش کنی یا ۱۲ تم اختصاصی‌اش را بازسازی کنی:",
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = slice.map((p) => {
-    const editableCount = p.parts.filter((x) => x.role !== "protected").length;
-    const protCount = p.parts.filter((x) => x.role === "protected").length;
+    const canDelete = p.setName.toLowerCase() !== "utyaduck";
     return [
-      btnGlass(`${p.icon || "✨"} ${p.setName} (${editableCount} رنگ / ${protCount} 🔒)`, {
+      btnGlass(`${p.icon || "✨"} ${p.title.slice(0, 22)} (${p.parts.length} رنگ)`, {
         callback_data: `lrn:go:${p.setName}`.slice(0, 64),
       }),
-      ...(p.setName.toLowerCase() !== "utyaduck"
+      ...(canDelete
         ? [btnDanger("🗑", { callback_data: `lrn:del:${p.id}`.slice(0, 64) })]
         : []),
     ];
@@ -987,6 +1142,6 @@ export function buildAdminLearnedPacksScreen(
     rows.push(nav);
   }
 
-  rows.push([btnGlass("↩️ بازگشت به پنل ادمین", { callback_data: "nav:admin" })]);
+  rows.push([btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" })]);
   return { text, replyMarkup: { inline_keyboard: rows } };
 }

@@ -1,16 +1,18 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { AppEnv, GlobalTemplate, PackProfile, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
+import type { AppEnv, GlobalTemplate, PackProfile, StickerOriginRecord, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
 import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-auth.js";
 import {
   analyzePackAnatomy,
   buildDuckTemplateFromLottie,
+  buildSingleSpecializedTemplateForPack,
   extractLottieColorStats,
   buildPaletteTemplateFromLottie,
   compressLottieToTgs,
   decompressTgsToLottie,
   findBestTemplateMatch,
+  findCanonicalRecipeMatch,
   generateSpecializedTemplatesForPack,
   PACK_SPECIALIZED_RECIPES,
   isValidHex,
@@ -19,6 +21,7 @@ import {
   recolorLottieRandom,
   recolorLottieWithHex,
   recolorLottieWithTemplate,
+  stripThemeCharacterPrefix,
 } from "./tgs-analyzer.js";
 import {
   ADMIN_BOT_COMMANDS,
@@ -27,10 +30,13 @@ import {
   DEFAULT_BOT_COMMANDS,
   GROUP_BOT_COMMANDS,
   QUICK_RECOLOR_PRESETS,
+  THEME_EMOJI_BY_SLUG,
   buildAdminConfirmDeleteScreen,
   buildAdminHomeScreen,
   buildAdminLearnedPacksScreen,
   buildAdminListScreen,
+  buildAiKnownPackPickerScreen,
+  buildAiUnknownPackScreen,
   buildPackLearnEditorScreen,
   buildDuckGalleryScreen,
   buildGroupHelpScreen,
@@ -60,7 +66,7 @@ import {
 } from "./global-store.js";
 import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
-import { analyzePackWithVision, bytesToBase64, guessImageMimeType, type VisionImageInput } from "./vision-anatomy.js";
+import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,
   answerCallbackQuery,
@@ -128,6 +134,7 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     GITHUB_REPO: bindings.GITHUB_REPO || procEnv.GITHUB_REPO || "undeadtalaei/TGS-Color-Studio",
     GITHUB_BRANCH: bindings.GITHUB_BRANCH || procEnv.GITHUB_BRANCH || "main",
     GEMINI_API_KEY: bindings.GEMINI_API_KEY || procEnv.GEMINI_API_KEY || "",
+    GEMINI_API_KEYS: bindings.GEMINI_API_KEYS || procEnv.GEMINI_API_KEYS || "",
     GEMINI_VISION_MODEL: bindings.GEMINI_VISION_MODEL || procEnv.GEMINI_VISION_MODEL || "",
   };
 }
@@ -240,6 +247,79 @@ export function createApp(options: CreateAppOptions = {}) {
   const userGroupCooldowns = new Map<string, number>();
   const msgActionLocks = new Map<string, number>();
   const groupAdminCache = new Map<string, { ok: boolean; until: number }>();
+  const stickerOriginsByMsg = new Map<string, StickerOriginRecord>();
+  const stickerOriginsByUniqueId = new Map<string, StickerOriginRecord>();
+  const stickerOriginsByKey = new Map<string, StickerOriginRecord>();
+  let originSeq = 0;
+
+  const makeOriginKey = (origin: StickerOriginRecord): string => {
+    for (const [k, v] of stickerOriginsByKey.entries()) {
+      if (v.fileId === origin.fileId && v.setName === origin.setName) {
+        return k;
+      }
+    }
+    if (stickerOriginsByKey.size > 400) {
+      const oldest = stickerOriginsByKey.keys().next().value;
+      if (oldest) stickerOriginsByKey.delete(oldest);
+    }
+    originSeq = (originSeq + 1) % 1_000_000;
+    const key = `o${originSeq.toString(36)}${(origin.fileUniqueId || origin.fileId).replace(/[^A-Za-z0-9]/g, "").slice(-4)}`;
+    stickerOriginsByKey.set(key, origin);
+    return key;
+  };
+
+  const bindSentStickerToOrigin = (
+    chatIdTarget: number,
+    sentMsg: TelegramMessage | null,
+    origin: StickerOriginRecord
+  ): void => {
+    if (!sentMsg) return;
+    if (stickerOriginsByMsg.size > 600) {
+      const oldest = stickerOriginsByMsg.keys().next().value;
+      if (oldest) stickerOriginsByMsg.delete(oldest);
+    }
+    if (sentMsg.message_id) {
+      stickerOriginsByMsg.set(`${chatIdTarget}:${sentMsg.message_id}`, origin);
+    }
+    const uniq = sentMsg.sticker?.file_unique_id;
+    if (uniq) {
+      if (stickerOriginsByUniqueId.size > 600) {
+        const oldest = stickerOriginsByUniqueId.keys().next().value;
+        if (oldest) stickerOriginsByUniqueId.delete(oldest);
+      }
+      stickerOriginsByUniqueId.set(uniq, origin);
+    }
+  };
+
+  const resolveStickerOrigin = (
+    chatIdTarget: number,
+    targetMsg?: TelegramMessage | null
+  ): { origin: StickerOriginRecord; originKey: string; fromRegistry: boolean } | null => {
+    if (!targetMsg) return null;
+    const byMsg = targetMsg.message_id
+      ? stickerOriginsByMsg.get(`${chatIdTarget}:${targetMsg.message_id}`)
+      : undefined;
+    if (byMsg) {
+      return { origin: byMsg, originKey: makeOriginKey(byMsg), fromRegistry: true };
+    }
+    const uniq = targetMsg.sticker?.file_unique_id;
+    const byUniq = uniq ? stickerOriginsByUniqueId.get(uniq) : undefined;
+    if (byUniq) {
+      return { origin: byUniq, originKey: makeOriginKey(byUniq), fromRegistry: true };
+    }
+    const extracted = extractTgsFileFromMessage(targetMsg);
+    if (!extracted) return null;
+    const fresh: StickerOriginRecord = {
+      fileId: extracted.fileId,
+      fileName: extracted.fileName,
+      fileUniqueId: targetMsg.sticker?.file_unique_id,
+      setName: targetMsg.sticker?.set_name,
+      emoji: targetMsg.sticker?.emoji || "✨",
+      thumbFileId: targetMsg.sticker?.thumbnail?.file_id || targetMsg.sticker?.thumb?.file_id,
+      createdAt: Date.now(),
+    };
+    return { origin: fresh, originKey: makeOriginKey(fresh), fromRegistry: false };
+  };
 
   const checkGroupUserCooldown = (chatId: number, userId: number, overrideMs?: number): number => {
     const effectiveMs = typeof overrideMs === "number" ? overrideMs : groupCooldownMs;
@@ -306,7 +386,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.6.3",
+      version: "3.0.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -408,7 +488,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.6.0";
+    const botVersion = "3.0.0";
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -439,7 +519,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     };
 
-    /** Shared instant recolor helper for both private chats & group/supergroup topics. */
+    /** Shared instant recolor helper for both private chats & group/supergroup topics (Source-of-Truth aware). */
     const executeInstantRecolor = async (params: {
       chatId: number;
       threadId?: number;
@@ -447,14 +527,28 @@ export function createApp(options: CreateAppOptions = {}) {
       targetFileId: string;
       targetFileName: string;
       emoji?: string;
-      mode: "random" | "hex" | "template" | "preset" | "tpl_index";
+      mode: "random" | "hex" | "template" | "preset" | "tpl_index" | "recipe";
       query?: string;
       isGroup: boolean;
       botUsername?: string;
       setName?: string;
-    }): Promise<{ ok: true; label: string; bytes: number } | { ok: false; reason: string }> => {
+      origin?: StickerOriginRecord;
+      originKey?: string;
+    }): Promise<{ ok: true; label: string; bytes: number; originKey: string } | { ok: false; reason: string }> => {
       await sendChatAction(env.BOT_TOKEN, params.chatId, "choose_sticker", fetchImpl, params.threadId);
-      const meta = await getFileMeta(env.BOT_TOKEN, params.targetFileId, fetchImpl);
+      const effectiveOrigin: StickerOriginRecord = params.origin || {
+        fileId: params.targetFileId,
+        fileName: params.targetFileName,
+        setName: params.setName,
+        emoji: params.emoji || "✨",
+        createdAt: Date.now(),
+      };
+      const effectiveFileId = effectiveOrigin.fileId;
+      const effectiveFileName = effectiveOrigin.fileName;
+      const effectiveSetName = effectiveOrigin.profileSetName || effectiveOrigin.setName || params.setName;
+      const effectiveOriginKey = params.originKey || makeOriginKey(effectiveOrigin);
+
+      const meta = await getFileMeta(env.BOT_TOKEN, effectiveFileId, fetchImpl);
       if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
       const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
       if (!upstream.ok) throw new Error(`خطای دانلود فایل (${upstream.status})`);
@@ -462,8 +556,11 @@ export function createApp(options: CreateAppOptions = {}) {
       const lottie = await decompressTgsToLottie(rawBytes);
       const stickerHexes = extractLottieColorStats(lottie).slice(0, 12).map((s) => s.hex);
       const learnedProfile = await packStore
-        .findProfile(env, { setName: params.setName, stickerHexes }, fetchImpl)
+        .findProfile(env, { setName: effectiveSetName, stickerHexes }, fetchImpl)
         .catch(() => null);
+      if (learnedProfile && !effectiveOrigin.profileSetName) {
+        effectiveOrigin.profileSetName = learnedProfile.setName;
+      }
 
       let outLottie: Record<string, unknown>;
       let labelUsed = "تصادفی";
@@ -476,21 +573,71 @@ export function createApp(options: CreateAppOptions = {}) {
         const res = recolorLottieWithHex(lottie, params.query, learnedProfile);
         outLottie = res.lottie;
         labelUsed = res.hex;
-      } else if (params.mode === "preset" && params.query) {
-        const preset = QUICK_RECOLOR_PRESETS.find((p) => p.key === params.query);
-        if (!preset) return { ok: false, reason: "قالب رنگ فوری نامعتبر است" };
+      } else if (params.mode === "recipe" && params.query) {
+        const rec =
+          PACK_SPECIALIZED_RECIPES.find((r) => r.slug === params.query) ||
+          findCanonicalRecipeMatch(params.query);
+        if (!rec) return { ok: false, reason: "not_found" };
         const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
           catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
         }));
+        const activePackLow = (learnedProfile?.setName || effectiveSetName || "").trim().toLowerCase();
+        const exactPackTpl = activePackLow
+          ? catalog.templates.find(
+              (t) =>
+                (resolveTemplatePack(t) || "").toLowerCase() === activePackLow &&
+                (t.id.endsWith(`_${rec.slug}`) || stripThemeCharacterPrefix(t.name, t.shortLabel) === rec.shortLabel)
+            )
+          : undefined;
+        const chosenTpl =
+          exactPackTpl ||
+          (learnedProfile
+            ? buildSingleSpecializedTemplateForPack(learnedProfile, rec, "ai")
+            : {
+                id: `canonical_${rec.slug}`,
+                name: rec.shortLabel,
+                shortLabel: rec.shortLabel,
+                group: "🎨 ۱۲ تم اختصاصی AI",
+                description: rec.shortLabel,
+                mode: "palette" as const,
+                defaultTolerance: 4,
+                previewType: "pack_custom" as const,
+                previewColors: {
+                  body: rec.body,
+                  stroke: rec.stroke,
+                  highlight: rec.highlight,
+                  beak: rec.accent,
+                  beakStroke: rec.accentStroke,
+                  beakHighlight: rec.accentHighlight,
+                  mouth: "#2B1014",
+                },
+                mappings: [],
+                palette: [],
+                isGlobal: true as const,
+                createdAt: 0,
+              });
+        const res = recolorLottieWithTemplate(lottie, chosenTpl, learnedProfile);
+        outLottie = res.lottie;
+        labelUsed = rec.shortLabel;
+      } else if (params.mode === "preset" && params.query) {
+        const preset = QUICK_RECOLOR_PRESETS.find((p) => p.key === params.query);
+        if (!preset) return { ok: false, reason: "قالب رنگ فوری نامعتبر است" };
+        const rec = PACK_SPECIALIZED_RECIPES.find((r) => r.slug === preset.recipeSlug);
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const activePackLow = (learnedProfile?.setName || effectiveSetName || "").trim().toLowerCase();
+        const packScoped = activePackLow
+          ? catalog.templates.filter((t) => (resolveTemplatePack(t) || "").toLowerCase() === activePackLow)
+          : [];
         const liveMatch =
-          catalog.templates.find((t) => preset.matchIds.includes(t.id)) ||
-          catalog.templates.find((t) =>
-            preset.matchKeywords.some((kw) => t.name.includes(kw) || (t.shortLabel || "").includes(kw))
-          ) ||
+          (rec && packScoped.find((t) => t.id.endsWith(`_${rec.slug}`) || stripThemeCharacterPrefix(t.name, t.shortLabel) === rec.shortLabel)) ||
+          packScoped.find((t) => preset.matchKeywords.some((kw) => t.name.includes(kw) || (t.shortLabel || "").includes(kw))) ||
+          (learnedProfile && rec ? buildSingleSpecializedTemplateForPack(learnedProfile, rec, "ai") : undefined) ||
           preset.fallback;
         const res = recolorLottieWithTemplate(lottie, liveMatch, learnedProfile);
         outLottie = res.lottie;
-        labelUsed = liveMatch.name;
+        labelUsed = stripThemeCharacterPrefix(liveMatch.name, liveMatch.shortLabel);
       } else if (params.mode === "tpl_index") {
         const idx = Number(params.query ?? -1);
         const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
@@ -500,27 +647,59 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!chosen) return { ok: false, reason: "قالب تخصصی پیدا نشد" };
         const res = recolorLottieWithTemplate(lottie, chosen, learnedProfile);
         outLottie = res.lottie;
-        labelUsed = chosen.name;
+        labelUsed = params.isGroup ? stripThemeCharacterPrefix(chosen.name, chosen.shortLabel) : chosen.name;
       } else {
         const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
           catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
         }));
-        const activePackLow = (learnedProfile?.setName || params.setName || "").trim().toLowerCase();
+        const activePackLow = (learnedProfile?.setName || effectiveSetName || "").trim().toLowerCase();
         const packScoped = activePackLow
           ? catalog.templates.filter((t) => (resolveTemplatePack(t) || "").toLowerCase() === activePackLow)
           : [];
-        const allCandidates: GlobalTemplate[] = [
-          ...packScoped,
-          ...catalog.templates,
-          ...QUICK_RECOLOR_PRESETS.map((p) => p.fallback),
-        ];
-        const matched = findBestTemplateMatch(allCandidates, params.query || "");
+
+        // 1) Try exact pack-exclusive template first
+        let matched: GlobalTemplate | null = findBestTemplateMatch(packScoped, params.query || "");
+        // 2) Next try canonical 12-theme recipe bound cleanly to this pack's anatomy (zero cross-pack leak)
+        if (!matched) {
+          const rec = findCanonicalRecipeMatch(params.query || "");
+          if (rec) {
+            matched = learnedProfile
+              ? buildSingleSpecializedTemplateForPack(learnedProfile, rec, "ai")
+              : {
+                  id: `canonical_${rec.slug}`,
+                  name: rec.shortLabel,
+                  shortLabel: rec.shortLabel,
+                  group: "🎨 ۱۲ تم اختصاصی AI",
+                  description: rec.shortLabel,
+                  mode: "palette",
+                  defaultTolerance: 4,
+                  previewType: "pack_custom",
+                  previewColors: {
+                    body: rec.body,
+                    stroke: rec.stroke,
+                    highlight: rec.highlight,
+                    beak: rec.accent,
+                    beakStroke: rec.accentStroke,
+                    beakHighlight: rec.accentHighlight,
+                    mouth: "#2B1014",
+                  },
+                  mappings: [],
+                  palette: [],
+                  isGlobal: true,
+                  createdAt: 0,
+                };
+          }
+        }
+        // 3) Fallback to catalog palette match (mode coerced to palette if from another pack)
+        if (!matched) {
+          matched = findBestTemplateMatch(catalog.templates, params.query || "");
+        }
         if (!matched) {
           return { ok: false, reason: "not_found" };
         }
         const res = recolorLottieWithTemplate(lottie, matched, learnedProfile);
         outLottie = res.lottie;
-        labelUsed = matched.name;
+        labelUsed = params.isGroup ? stripThemeCharacterPrefix(matched.name, matched.shortLabel) : matched.name;
       }
 
       const outBytes = await compressLottieToTgs(outLottie);
@@ -528,26 +707,27 @@ export function createApp(options: CreateAppOptions = {}) {
         ? buildGroupStudioUrl(
             params.botUsername || env.BOT_USERNAME || "",
             env,
-            params.setName ? `pack_${params.setName}` : "studio"
+            effectiveSetName ? `pack_${effectiveSetName}` : "studio"
           )
         : buildMiniAppLink(miniAppBase, apiOrigin, {
-            fileId: params.targetFileId,
-            fileName: params.targetFileName,
+            fileId: effectiveFileId,
+            fileName: effectiveFileName,
           });
 
-      await sendSticker(
+      const sentStickerMsg = await sendSticker(
         env.BOT_TOKEN,
         {
           chatId: params.chatId,
           bytes: outBytes,
-          emoji: params.emoji || "✨",
+          emoji: params.emoji || effectiveOrigin.emoji || "✨",
           replyToMessageId: params.replyToMessageId,
           messageThreadId: params.threadId,
-          replyMarkup: buildRecoloredStickerKeyboard(studioUrl, params.isGroup),
+          replyMarkup: buildRecoloredStickerKeyboard(studioUrl, params.isGroup, effectiveOriginKey),
         },
         fetchImpl
       );
-      return { ok: true, label: labelUsed, bytes: outBytes.byteLength };
+      bindSentStickerToOrigin(params.chatId, sentStickerMsg, effectiveOrigin);
+      return { ok: true, label: labelUsed, bytes: outBytes.byteLength, originKey: effectiveOriginKey };
     };
 
 
@@ -647,7 +827,7 @@ export function createApp(options: CreateAppOptions = {}) {
       });
 
       let visionNote: string | undefined;
-      if (env.GEMINI_API_KEY && thumbImages.length > 0) {
+      if (hasConfiguredGeminiKey(env) && thumbImages.length > 0) {
         const vRes = await analyzePackWithVision({
           env,
           profile: analyzed,
@@ -658,10 +838,10 @@ export function createApp(options: CreateAppOptions = {}) {
         if (vRes.ok) {
           analyzed = vRes.profile;
         } else {
-          visionNote = `تحلیل بینایی موقتاً در دسترس نبود (${vRes.error || vRes.reason}) — از تحلیل هوشمند خودکار استفاده شد.`;
+          visionNote = vRes.error || "آناتومی با موتور هوشمند داخلی تحلیل شد.";
         }
-      } else if (!env.GEMINI_API_KEY) {
-        visionNote = "برای فعال شدن بینایی خودکار AI (دیدن تصویر واقعی استیکر)، کلید GEMINI_API_KEY را در Vercel ثبت کن.";
+      } else if (!hasConfiguredGeminiKey(env)) {
+        visionNote = "تحلیل با موتور آناتومی هوشمند داخلی انجام شد.";
       }
 
       // Preserve hand-tuned roles if re-opening an existing pack that wasn't just freshly vision-classified
@@ -676,6 +856,150 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       return { profile: analyzed, sampleLottie: lotties[0], thumbImages, visionNote };
+    };
+
+    const resolveProfileForOrigin = async (
+      origin: StickerOriginRecord
+    ): Promise<PackProfile | null> => {
+      const candidateSet = origin.profileSetName || origin.setName;
+      if (candidateSet) {
+        const bySet = await packStore.findProfile(env, { setName: candidateSet }, fetchImpl).catch(() => null);
+        if (bySet) {
+          origin.profileSetName = bySet.setName;
+          return bySet;
+        }
+      }
+      try {
+        const meta = await getFileMeta(env.BOT_TOKEN, origin.fileId, fetchImpl);
+        if (!meta.file_path) return null;
+        const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+        if (!upstream.ok) return null;
+        const lottie = await decompressTgsToLottie(new Uint8Array(await upstream.arrayBuffer()));
+        const hexes = extractLottieColorStats(lottie).slice(0, 12).map((s) => s.hex);
+        const byFp = await packStore.findProfile(env, { setName: candidateSet, stickerHexes: hexes }, fetchImpl).catch(() => null);
+        if (byFp) {
+          origin.profileSetName = byFp.setName;
+          return byFp;
+        }
+      } catch {
+        // Non-fatal
+      }
+      return null;
+    };
+
+    const handleAiCommand = async (params: {
+      chatId: number;
+      threadId?: number;
+      msg: TelegramMessage;
+      arg: string;
+      senderId: number;
+      isGroup: boolean;
+      botUsername: string;
+      effectiveCdMs: number;
+      aiAdminsOnly: boolean;
+    }) => {
+      const targetMsg = extractTgsFileFromMessage(params.msg.reply_to_message)
+        ? params.msg.reply_to_message!
+        : extractTgsFileFromMessage(params.msg)
+          ? params.msg
+          : null;
+      const resolved = resolveStickerOrigin(params.chatId, targetMsg);
+      if (!resolved || !targetMsg) {
+        await sendMessage(
+          env.BOT_TOKEN,
+          params.chatId,
+          [
+            "🧠 <b>رنگ‌آمیزی هوشمند با ۱۲ تم اختصاصی AI</b>",
+            "",
+            "روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس:",
+            "• <code>/ai</code> — نمایش ۱۲ تم اختصاصی پک یا تحلیل پک جدید با AI",
+            "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم روی نسخه خام اصلی",
+          ].join("\n"),
+          params.isGroup ? { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] } : undefined,
+          fetchImpl,
+          { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId }
+        );
+        return { ok: true, handled: "ai_no_sticker" };
+      }
+
+      const { origin, originKey } = resolved;
+      const studioUrl = params.isGroup
+        ? buildGroupStudioUrl(params.botUsername, env, origin.setName ? `pack_${origin.setName}` : "studio")
+        : buildMiniAppLink(miniAppBase, apiOrigin, origin.setName ? origin.setName : { fileId: origin.fileId, fileName: origin.fileName });
+
+      const knownProfile = await resolveProfileForOrigin(origin);
+      const requestedRec = params.arg ? findCanonicalRecipeMatch(params.arg) : null;
+
+      if (knownProfile) {
+        if (params.arg) {
+          if (params.isGroup && checkGroupUserCooldown(params.chatId, params.senderId, params.effectiveCdMs) > 0) {
+            return { ok: true, handled: "group_cooldown" };
+          }
+          const res = await executeInstantRecolor({
+            chatId: params.chatId,
+            threadId: params.threadId,
+            replyToMessageId: targetMsg.message_id,
+            targetFileId: origin.fileId,
+            targetFileName: origin.fileName,
+            emoji: origin.emoji || "✨",
+            mode: requestedRec ? "recipe" : "template",
+            query: requestedRec ? requestedRec.slug : params.arg,
+            isGroup: params.isGroup,
+            botUsername: params.botUsername,
+            setName: knownProfile.setName,
+            origin,
+            originKey,
+          });
+          if (res.ok) {
+            return { ok: true, handled: "ai_direct_recolor", label: res.label, bytes: res.bytes, set_name: knownProfile.setName };
+          }
+          const picker = buildAiKnownPackPickerScreen({
+            profile: knownProfile,
+            originKey,
+            studioUrl,
+            isGroup: params.isGroup,
+            visionNote: `تم «${params.arg}» پیدا نشد — از ۱۲ تم زیر انتخاب کن:`,
+          });
+          await sendMessage(env.BOT_TOKEN, params.chatId, picker.text, picker.replyMarkup, fetchImpl, {
+            replyToMessageId: targetMsg.message_id,
+            messageThreadId: params.threadId,
+          });
+          return { ok: true, handled: "ai_theme_not_found", query: params.arg };
+        }
+
+        const picker = buildAiKnownPackPickerScreen({
+          profile: knownProfile,
+          originKey,
+          studioUrl,
+          isGroup: params.isGroup,
+        });
+        await sendMessage(env.BOT_TOKEN, params.chatId, picker.text, picker.replyMarkup, fetchImpl, {
+          replyToMessageId: targetMsg.message_id,
+          messageThreadId: params.threadId,
+        });
+        return { ok: true, handled: "ai_known_picker", set_name: knownProfile.setName };
+      }
+
+      // Unknown pack -> offer AI analysis button
+      const canAnalyze = !params.isGroup
+        ? true
+        : !params.aiAdminsOnly || (await isGroupAdmin(env, params.chatId, params.senderId));
+      const screen = buildAiUnknownPackScreen({
+        packTitle: origin.setName || origin.fileName.replace(/\.tgs$/i, ""),
+        setName: origin.setName,
+        originKey,
+        requestedSlug: requestedRec?.slug,
+        requestedLabel: requestedRec?.shortLabel,
+        canAnalyze,
+        aiAdminsOnly: params.aiAdminsOnly,
+        studioUrl,
+        isGroup: params.isGroup,
+      });
+      await sendMessage(env.BOT_TOKEN, params.chatId, screen.text, screen.replyMarkup, fetchImpl, {
+        replyToMessageId: targetMsg.message_id,
+        messageThreadId: params.threadId,
+      });
+      return { ok: true, handled: "ai_unknown_pack", set_name: origin.setName || null, can_analyze: canAnalyze };
     };
 
     // ---- 1. Group Membership Welcome Card (my_chat_member) ----
@@ -823,14 +1147,18 @@ export function createApp(options: CreateAppOptions = {}) {
             await sendOrEdit(chatIdCb, msgIdCb, buildGroupHelpScreen(buildGroupStudioUrl(botUsername, env, "studio")), threadIdCb);
             return c.json({ ok: true, handled: "nav_group_help" });
           }
-          const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
-            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
-          }));
+          const [{ catalog }, { catalog: profCat }] = await Promise.all([
+            readGlobalCatalog(env, fetchImpl).catch(() => ({
+              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+            })),
+            packStore.readCatalog(env, fetchImpl, false),
+          ]);
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
           const screen = buildHomeScreen({
             launchUrl,
             duckUrl,
             templateCount: catalog.templates.length,
+            profileCount: profCat.profiles.length,
             isAdmin: cbIsAdmin,
           });
           await sendOrEdit(chatIdCb, msgIdCb, screen);
@@ -998,12 +1326,40 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "gs_cooldown", cooldownSec: sec });
           }
 
+          if (data === "gs:toggle_ai_admins") {
+            const { settings } = await groupStore.updateSettings(
+              env,
+              chatIdCb,
+              (cur) => ({
+                ...cur,
+                title: chatTitle || cur.title,
+                aiAdminsOnly: !(cur.aiAdminsOnly !== false),
+                updatedBy: fromId,
+              }),
+              `chore(groups): toggle aiAdminsOnly for group ${chatIdCb}`,
+              fetchImpl
+            );
+            const aiAdm = settings.aiAdminsOnly !== false;
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              {
+                callbackQueryId: cq.id,
+                text: aiAdm ? "تحلیل AI به ادمین‌ها محدود شد 🛡" : "تحلیل AI برای همه اعضا باز شد 👥",
+              },
+              fetchImpl
+            );
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_toggle_ai_admins", aiAdminsOnly: aiAdm });
+          }
+
           if (data.startsWith("gs:theme:")) {
             const tk = data.slice(9).trim();
             const themeMap: Record<string, { mode: "template"; query: string; label: string } | null> = {
-              obsidian: { mode: "template", query: "آبسیدین", label: "اردک آبسیدین طلایی" },
-              chrome: { mode: "template", query: "کروم", label: "اردک کروم هفت‌رنگ" },
-              lime: { mode: "template", query: "نئون لایم", label: "اردک نئون لایم" },
+              cyber: { mode: "template", query: "سایبرپانک", label: "سایبرپانک" },
+              obsidian: { mode: "template", query: "آبسیدین طلایی", label: "آبسیدین طلایی" },
+              chrome: { mode: "template", query: "کروم یاسی", label: "کروم یاسی" },
+              lime: { mode: "template", query: "نئون لایم", label: "نئون لایم" },
+              matrix: { mode: "template", query: "ماتریکس", label: "ماتریکس" },
               clear: null,
             };
             const nextTheme = tk in themeMap ? themeMap[tk] : null;
@@ -1024,14 +1380,273 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
 
-        if (data.startsWith("rc:")) {
-          const presetKey = data.slice(3).trim();
-          const replyTgs = extractTgsFileFromMessage(cq.message?.reply_to_message);
-          const selfTgs = extractTgsFileFromMessage(cq.message);
-          const sourceMsg = replyTgs ? cq.message?.reply_to_message : cq.message;
-          const targetTgs = replyTgs || selfTgs;
+        // ---- AI Smart 12-Theme & On-Demand Analysis Callbacks (ai:*) ----
+        if (data.startsWith("ai:")) {
+          const parts = data.split(":");
+          const action = parts[1] || "";
+          const originKeyArg = parts[2] || "";
+          const extraArg = parts[3] || "";
 
-          if (!targetTgs) {
+          const originFromKey = originKeyArg ? stickerOriginsByKey.get(originKeyArg) : undefined;
+          const fallbackResolved = !originFromKey
+            ? resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message || cq.message)
+            : null;
+          const activeOrigin = originFromKey || fallbackResolved?.origin;
+          const activeOriginKey = originFromKey ? originKeyArg : fallbackResolved?.originKey || "";
+
+          if (!activeOrigin) {
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              {
+                callbackQueryId: cq.id,
+                text: "نشست استیکر منقضی شد — دوباره روی استیکر ریپلای کن /ai",
+                showAlert: true,
+              },
+              fetchImpl
+            );
+            return c.json({ ok: true, handled: "ai_missing_origin" });
+          }
+
+          const gSettings = isGroupCb
+            ? await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl)
+            : null;
+          if (isGroupCb && gSettings) {
+            if (!gSettings.enabled) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: "⛔️ ربات توسط ادمین در این گروه غیرفعال شده است", showAlert: true },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "group_disabled" });
+            }
+            if (gSettings.adminsOnly) {
+              const okAdm = await isGroupAdmin(env, chatIdCb, fromId);
+              if (!okAdm) {
+                await answerCallbackQuery(
+                  env.BOT_TOKEN,
+                  { callbackQueryId: cq.id, text: "🛡 استفاده از ربات در این گروه فقط برای ادمین‌ها باز است", showAlert: true },
+                  fetchImpl
+                );
+                return c.json({ ok: true, handled: "group_admins_only" });
+              }
+            }
+          }
+
+          const botUsername = isGroupCb
+            ? await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || "")
+            : env.BOT_USERNAME || "";
+          const studioUrl = isGroupCb
+            ? buildGroupStudioUrl(botUsername, env, activeOrigin.setName ? `pack_${activeOrigin.setName}` : "studio")
+            : buildMiniAppLink(
+                miniAppBase,
+                apiOrigin,
+                activeOrigin.setName ? activeOrigin.setName : { fileId: activeOrigin.fileId, fileName: activeOrigin.fileName }
+              );
+
+          if (action === "menu") {
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            const knownProf = await resolveProfileForOrigin(activeOrigin);
+            if (knownProf) {
+              const screen = buildAiKnownPackPickerScreen({
+                profile: knownProf,
+                originKey: activeOriginKey,
+                studioUrl,
+                isGroup: isGroupCb,
+              });
+              await sendMessage(env.BOT_TOKEN, chatIdCb, screen.text, screen.replyMarkup, fetchImpl, {
+                replyToMessageId: cq.message?.reply_to_message?.message_id || msgIdCb,
+                messageThreadId: threadIdCb,
+              });
+              return c.json({ ok: true, handled: "ai_menu_known", set_name: knownProf.setName });
+            }
+            const aiAdminsOnly = gSettings ? gSettings.aiAdminsOnly !== false : false;
+            const canAnalyze = !isGroupCb || !aiAdminsOnly || (await isGroupAdmin(env, chatIdCb, fromId));
+            const screen = buildAiUnknownPackScreen({
+              packTitle: activeOrigin.setName || activeOrigin.fileName.replace(/\.tgs$/i, ""),
+              setName: activeOrigin.setName,
+              originKey: activeOriginKey,
+              canAnalyze,
+              aiAdminsOnly,
+              studioUrl,
+              isGroup: isGroupCb,
+            });
+            await sendMessage(env.BOT_TOKEN, chatIdCb, screen.text, screen.replyMarkup, fetchImpl, {
+              replyToMessageId: cq.message?.reply_to_message?.message_id || msgIdCb,
+              messageThreadId: threadIdCb,
+            });
+            return c.json({ ok: true, handled: "ai_menu_unknown" });
+          }
+
+          if (action === "learn") {
+            const aiAdminsOnly = gSettings ? gSettings.aiAdminsOnly !== false : false;
+            if (isGroupCb && aiAdminsOnly) {
+              const okAdm = await isGroupAdmin(env, chatIdCb, fromId);
+              if (!okAdm) {
+                await answerCallbackQuery(
+                  env.BOT_TOKEN,
+                  {
+                    callbackQueryId: cq.id,
+                    text: "🛡 تحلیل پک جدید با AI در این گروه فعلاً فقط برای ادمین‌ها باز است (از /gsettings قابل تغییر است)",
+                    showAlert: true,
+                  },
+                  fetchImpl
+                );
+                return c.json({ ok: true, handled: "ai_learn_forbidden" });
+              }
+            }
+
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: "🧠 در حال تحلیل آناتومی و ساخت ۱۲ تم اختصاصی..." },
+              fetchImpl
+            );
+            if (msgIdCb) {
+              await editMessageText(
+                env.BOT_TOKEN,
+                {
+                  chatId: chatIdCb,
+                  messageId: msgIdCb,
+                  text: "⏳ <b>در حال تحلیل آناتومی کرکتر با AI...</b>\n<i>ساخت ۱۲ تم استاندارد هم‌رنگ با بقیه کرکترها</i>",
+                },
+                fetchImpl
+              ).catch(() => {});
+            }
+
+            const learnedBy = cq.from?.username ? `@${cq.from.username}` : String(fromId || "group");
+            const { profile: analyzedProf, visionNote } = await analyzePackForAdmin({
+              setName: activeOrigin.setName,
+              singleFileId: activeOrigin.setName ? undefined : activeOrigin.fileId,
+              singleFileName: activeOrigin.fileName,
+              singleThumbFileId: activeOrigin.thumbFileId,
+              learnedBy,
+            });
+            const { profile: savedProf } = await packStore.upsertProfile(env, analyzedProf, fetchImpl);
+            activeOrigin.profileSetName = savedProf.setName;
+
+            const specialized = generateSpecializedTemplatesForPack(savedProf, learnedBy);
+            if (env.GITHUB_TOKEN) {
+              await upsertGlobalTemplatesBatch(
+                env,
+                specialized,
+                `feat(ai): learn "${savedProf.setName}" & generate ${specialized.length} canonical themes`,
+                fetchImpl
+              ).catch(() => {});
+            }
+
+            if (extraArg) {
+              await executeInstantRecolor({
+                chatId: chatIdCb,
+                threadId: threadIdCb,
+                replyToMessageId: cq.message?.reply_to_message?.message_id || msgIdCb,
+                targetFileId: activeOrigin.fileId,
+                targetFileName: activeOrigin.fileName,
+                emoji: activeOrigin.emoji || "✨",
+                mode: "recipe",
+                query: extraArg,
+                isGroup: isGroupCb,
+                botUsername,
+                setName: savedProf.setName,
+                origin: activeOrigin,
+                originKey: activeOriginKey,
+              });
+            }
+
+            const knownScreen = buildAiKnownPackPickerScreen({
+              profile: savedProf,
+              originKey: activeOriginKey,
+              studioUrl,
+              isGroup: isGroupCb,
+              justLearned: true,
+              visionNote,
+            });
+            await sendOrEdit(chatIdCb, msgIdCb, knownScreen, threadIdCb);
+            return c.json({
+              ok: true,
+              handled: "ai_learned_and_generated",
+              set_name: savedProf.setName,
+              generated_count: specialized.length,
+              applied_slug: extraArg || null,
+            });
+          }
+
+          if (action === "tpl" || action === "rnd") {
+            if (isGroupCb && gSettings) {
+              const effectiveCdMs = gSettings.updatedAt > 0 ? gSettings.cooldownSec * 1000 : groupCooldownMs;
+              const remSec = checkGroupUserCooldown(chatIdCb, fromId, effectiveCdMs);
+              if (remSec > 0) {
+                await answerCallbackQuery(
+                  env.BOT_TOKEN,
+                  { callbackQueryId: cq.id, text: `⏳ لطفاً ${remSec} ثانیه دیگر دوباره بزن` },
+                  fetchImpl
+                );
+                return c.json({ ok: true, handled: "group_cooldown", retry_after: remSec });
+              }
+              if (msgIdCb && !acquireMessageLock(chatIdCb, msgIdCb)) {
+                await answerCallbackQuery(
+                  env.BOT_TOKEN,
+                  { callbackQueryId: cq.id, text: "⏳ در حال پردازش درخواست قبلی..." },
+                  fetchImpl
+                );
+                return c.json({ ok: true, handled: "group_msg_locked" });
+              }
+            }
+
+            const recMeta = action === "tpl" ? PACK_SPECIALIZED_RECIPES.find((r) => r.slug === extraArg) : null;
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              {
+                callbackQueryId: cq.id,
+                text: recMeta ? `🎨 در حال اعمال تم ${recMeta.shortLabel}...` : "🎲 در حال ساخت رنگ تصادفی هماهنگ...",
+              },
+              fetchImpl
+            );
+
+            const replyId = cq.message?.reply_to_message?.message_id || msgIdCb;
+            const result = await executeInstantRecolor({
+              chatId: chatIdCb,
+              threadId: threadIdCb,
+              replyToMessageId: replyId,
+              targetFileId: activeOrigin.fileId,
+              targetFileName: activeOrigin.fileName,
+              emoji: activeOrigin.emoji || "✨",
+              mode: action === "rnd" ? "random" : "recipe",
+              query: action === "rnd" ? undefined : extraArg,
+              isGroup: isGroupCb,
+              botUsername,
+              setName: activeOrigin.profileSetName || activeOrigin.setName,
+              origin: activeOrigin,
+              originKey: activeOriginKey,
+            });
+            if (!result.ok) throw new Error(result.reason);
+            return c.json({
+              ok: true,
+              handled: action === "rnd" ? "ai_random_recolor" : "ai_template_recolor",
+              label: result.label,
+              bytes: result.bytes,
+            });
+          }
+        }
+
+        if (data.startsWith("rc:")) {
+          let presetKey = data.slice(3).trim();
+          let originFromCb: StickerOriginRecord | undefined;
+          let originKeyFromCb: string | undefined;
+
+          if (presetKey.startsWith("orig:")) {
+            const segs = presetKey.split(":");
+            originKeyFromCb = segs[1] || "";
+            presetKey = segs.slice(2).join(":") || "random";
+            originFromCb = originKeyFromCb ? stickerOriginsByKey.get(originKeyFromCb) : undefined;
+          }
+
+          const replyResolved = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
+          const selfResolved = resolveStickerOrigin(chatIdCb, cq.message);
+          const fallbackResolved = replyResolved || selfResolved;
+          const activeOrigin = originFromCb || fallbackResolved?.origin;
+          const activeOriginKey = originFromCb ? originKeyFromCb : fallbackResolved?.originKey;
+          const sourceMsg = replyResolved ? cq.message?.reply_to_message : cq.message;
+
+          if (!activeOrigin) {
             await answerCallbackQuery(
               env.BOT_TOKEN,
               {
@@ -1094,21 +1709,23 @@ export function createApp(options: CreateAppOptions = {}) {
           const botUsername = isGroupCb
             ? await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || "")
             : env.BOT_USERNAME || "";
-          const replyId = replyTgs ? cq.message?.reply_to_message?.message_id : cq.message?.message_id;
-          const emoji = sourceMsg?.sticker?.emoji || "✨";
+          const replyId = replyResolved ? cq.message?.reply_to_message?.message_id : cq.message?.message_id;
+          const emoji = activeOrigin.emoji || sourceMsg?.sticker?.emoji || "✨";
 
           const result = await executeInstantRecolor({
             chatId: chatIdCb,
             threadId: threadIdCb,
             replyToMessageId: replyId,
-            targetFileId: targetTgs.fileId,
-            targetFileName: targetTgs.fileName,
+            targetFileId: activeOrigin.fileId,
+            targetFileName: activeOrigin.fileName,
             emoji,
             mode: presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
             query: presetKey.startsWith("tpl:") ? presetKey.slice(4) : presetKey,
             isGroup: isGroupCb,
             botUsername,
-            setName: sourceMsg?.sticker?.set_name,
+            setName: activeOrigin.profileSetName || activeOrigin.setName,
+            origin: activeOrigin,
+            originKey: activeOriginKey,
           });
           if (!result.ok) {
             throw new Error(result.reason);
@@ -1150,7 +1767,7 @@ export function createApp(options: CreateAppOptions = {}) {
             await sendOrEdit(
               chatIdCb,
               msgIdCb,
-              buildPackLearnEditorScreen(profile, { manualMode: false, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote }),
+              buildPackLearnEditorScreen(profile, { manualMode: false, hasVisionKey: hasConfiguredGeminiKey(env), visionNote }),
               threadIdCb
             );
             return c.json({ ok: true, handled: "learn_editor_opened", set_name: profile.setName, parts: profile.parts.length });
@@ -1191,7 +1808,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 { callbackQueryId: cq.id, text: `${draft.profile.parts[idx].hex} ➔ ${meta.emoji} ${meta.label}` },
                 fetchImpl
               );
-              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote: draft.visionNote }), threadIdCb);
+              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredGeminiKey(env), visionNote: draft.visionNote }), threadIdCb);
               return c.json({ ok: true, handled: "learn_role_cycled", idx, role: nextRole });
             }
           }
@@ -1204,7 +1821,7 @@ export function createApp(options: CreateAppOptions = {}) {
               { callbackQueryId: cq.id, text: draft.profile.preserveProps ? "حفظ اشیا فرعی روشن شد 🛡" : "حفظ اشیا فرعی خاموش شد" },
               fetchImpl
             );
-            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote: draft.visionNote }), threadIdCb);
+            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredGeminiKey(env), visionNote: draft.visionNote }), threadIdCb);
             return c.json({ ok: true, handled: "learn_props_toggled", preserveProps: draft.profile.preserveProps });
           }
 
@@ -1221,7 +1838,7 @@ export function createApp(options: CreateAppOptions = {}) {
               msgIdCb,
               buildPackLearnEditorScreen(draft.profile, {
                 manualMode: draft.manualMode,
-                hasVisionKey: Boolean(env.GEMINI_API_KEY),
+                hasVisionKey: hasConfiguredGeminiKey(env),
                 visionNote: draft.visionNote,
               }),
               threadIdCb
@@ -1230,7 +1847,7 @@ export function createApp(options: CreateAppOptions = {}) {
           }
 
           if (data === "lrn:vision") {
-            if (!env.GEMINI_API_KEY) {
+            if (!hasConfiguredGeminiKey(env)) {
               await answerCallbackQuery(
                 env.BOT_TOKEN,
                 {
@@ -1267,7 +1884,7 @@ export function createApp(options: CreateAppOptions = {}) {
               msgIdCb,
               buildPackLearnEditorScreen(draft.profile, {
                 manualMode: draft.manualMode,
-                hasVisionKey: Boolean(env.GEMINI_API_KEY),
+                hasVisionKey: hasConfiguredGeminiKey(env),
                 visionNote: draft.visionNote,
               }),
               threadIdCb
@@ -1683,25 +2300,28 @@ export function createApp(options: CreateAppOptions = {}) {
             const normHex = normalizeHex(arg);
             nextTheme = { mode: "hex", query: normHex, label: `کد رنگ ${normHex}` };
           } else {
-            const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
-              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
-            }));
-            const matched = findBestTemplateMatch(
-              [...catalog.templates, ...QUICK_RECOLOR_PRESETS.map((p) => p.fallback)],
-              arg
-            );
-            if (!matched) {
-              await sendMessage(
-                env.BOT_TOKEN,
-                chatId,
-                `قالبی با نام «<b>${escapeHtml(arg)}</b>» پیدا نشد.\nمثال: <code>/settheme آبسیدین</code> یا <code>/settheme #C2E755</code>`,
-                { inline_keyboard: [[btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }), btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
-                fetchImpl,
-                { replyToMessageId: msg.message_id, messageThreadId: threadId }
-              );
-              return c.json({ ok: true, handled: "settheme_not_found" });
+            const canonical = findCanonicalRecipeMatch(arg);
+            if (canonical) {
+              nextTheme = { mode: "template", query: canonical.shortLabel, label: canonical.shortLabel };
+            } else {
+              const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+                catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+              }));
+              const matched = findBestTemplateMatch(catalog.templates, arg);
+              if (!matched) {
+                await sendMessage(
+                  env.BOT_TOKEN,
+                  chatId,
+                  `تمی با نام «<b>${escapeHtml(arg)}</b>» پیدا نشد.\nمثال: <code>/settheme سایبرپانک</code>، <code>/settheme کروم</code> یا <code>/settheme #C2E755</code>`,
+                  { inline_keyboard: [[btnGlass("🗂️ گالری تم‌ها", { callback_data: "nav:ducks:all:0" }), btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+                  fetchImpl,
+                  { replyToMessageId: msg.message_id, messageThreadId: threadId }
+                );
+                return c.json({ ok: true, handled: "settheme_not_found" });
+              }
+              const pureLabel = stripThemeCharacterPrefix(matched.name, matched.shortLabel);
+              nextTheme = { mode: "template", query: pureLabel, label: pureLabel };
             }
-            nextTheme = { mode: "template", query: matched.shortLabel || matched.name, label: matched.name };
           }
 
           await groupStore.updateSettings(
@@ -1881,25 +2501,42 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: true, handled: "grouppack_shown", set_name: gSettings.groupPack.name });
         }
 
+        if (cmd === "ai" || cmd === "theme" || cmd === "تم") {
+          const aiRes = await handleAiCommand({
+            chatId,
+            threadId,
+            msg,
+            arg,
+            senderId,
+            isGroup: true,
+            botUsername: resolvedBot,
+            effectiveCdMs,
+            aiAdminsOnly: gSettings.aiAdminsOnly !== false,
+          });
+          return c.json(aiRes);
+        }
+
         if (cmd === "c" || cmd === "color") {
           const targetMsg = extractTgsFileFromMessage(msg.reply_to_message)
             ? msg.reply_to_message!
             : extractTgsFileFromMessage(msg)
               ? msg
               : null;
-          const targetTgs = targetMsg ? extractTgsFileFromMessage(targetMsg) : null;
+          const resolvedOrigin = resolveStickerOrigin(chatId, targetMsg);
 
-          if (!targetTgs || !targetMsg) {
+          if (!resolvedOrigin || !targetMsg) {
             await sendMessage(
               env.BOT_TOKEN,
               chatId,
-              "🎨 روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس:\n<code>/c آبسیدین</code> یا <code>/c کروم</code> یا <code>/c #FF2E63</code>",
+              "🎨 روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس:\n<code>/c سایبرپانک</code>، <code>/c #FF2E63</code> یا <code>/ai</code>",
               { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
               fetchImpl,
               { replyToMessageId: msg.message_id, messageThreadId: threadId }
             );
             return c.json({ ok: true, handled: "group_c_no_sticker" });
           }
+
+          const { origin, originKey } = resolvedOrigin;
 
           if (!arg && gSettings.defaultTheme) {
             if (checkGroupUserCooldown(chatId, senderId, effectiveCdMs) > 0) {
@@ -1909,31 +2546,33 @@ export function createApp(options: CreateAppOptions = {}) {
               chatId,
               threadId,
               replyToMessageId: targetMsg.message_id,
-              targetFileId: targetTgs.fileId,
-              targetFileName: targetTgs.fileName,
-              emoji: targetMsg.sticker?.emoji || "✨",
+              targetFileId: origin.fileId,
+              targetFileName: origin.fileName,
+              emoji: origin.emoji || "✨",
               mode: gSettings.defaultTheme.mode,
               query: gSettings.defaultTheme.query,
               isGroup: true,
               botUsername: resolvedBot,
-              setName: targetMsg.sticker?.set_name,
+              setName: origin.profileSetName || origin.setName,
+              origin,
+              originKey,
             });
             return c.json({
               ok: true,
               handled: "group_default_theme_recolor",
-              label: resTheme.ok ? resTheme.label : gSettings.defaultTheme.label,
+              label: resTheme.ok ? resTheme.label : stripThemeCharacterPrefix(gSettings.defaultTheme.label),
             });
           }
 
           if (!arg || arg === "?" || arg === "منو") {
-            const setUrl = targetMsg.sticker?.set_name
-              ? buildGroupStudioUrl(resolvedBot, env, `pack_${targetMsg.sticker.set_name}`)
+            const setUrl = origin.setName
+              ? buildGroupStudioUrl(resolvedBot, env, `pack_${origin.setName}`)
               : groupStudioUrl;
             await sendMessage(
               env.BOT_TOKEN,
               chatId,
-              "🎨 یکی از رنگ‌های فوری زیر را برای این استیکر انتخاب کن:",
-              buildGroupQuickPickerKeyboard(setUrl),
+              "🎨 یکی از تم‌های فوری زیر را برای این استیکر انتخاب کن (همیشه از روی نسخه اصلی):",
+              buildGroupQuickPickerKeyboard(setUrl, originKey),
               fetchImpl,
               { replyToMessageId: targetMsg.message_id, messageThreadId: threadId }
             );
@@ -1949,24 +2588,26 @@ export function createApp(options: CreateAppOptions = {}) {
             chatId,
             threadId,
             replyToMessageId: targetMsg.message_id,
-            targetFileId: targetTgs.fileId,
-            targetFileName: targetTgs.fileName,
-            emoji: targetMsg.sticker?.emoji || "✨",
+            targetFileId: origin.fileId,
+            targetFileName: origin.fileName,
+            emoji: origin.emoji || "✨",
             mode: isHexArg ? "hex" : "template",
             query: arg,
             isGroup: true,
             botUsername: resolvedBot,
-            setName: targetMsg.sticker?.set_name,
+            setName: origin.profileSetName || origin.setName,
+            origin,
+            originKey,
           });
           if (!result.ok) {
             await sendMessage(
               env.BOT_TOKEN,
               chatId,
-              `قالبی با نام «<b>${escapeHtml(arg)}</b>» پیدا نشد.\nاز نام رنگ (مثل <code>/c آبسیدین</code>، <code>/c کروم</code>، <code>/c ماتریکس</code>) یا کد هگز (<code>/c #FF2E63</code>) استفاده کن:`,
+              `تمی با نام «<b>${escapeHtml(arg)}</b>» پیدا نشد.\nاز نام تم (مثل <code>/ai سایبرپانک</code>، <code>/ai کروم</code>) یا کد هگز (<code>/c #FF2E63</code>) استفاده کن:`,
               {
                 inline_keyboard: [
                   [
-                    btnGlass("🗂️ گالری ۵۵ قالب", { callback_data: "nav:ducks:all:0" }),
+                    btnGlass("🎨 نمایش ۱۲ تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }),
                     btnGlass("✖️ بستن", { callback_data: "nav:close" }),
                   ],
                 ],
@@ -1985,13 +2626,13 @@ export function createApp(options: CreateAppOptions = {}) {
             : extractTgsFileFromMessage(msg)
               ? msg
               : null;
-          const targetTgs = targetMsg ? extractTgsFileFromMessage(targetMsg) : null;
+          const resolvedOrigin = resolveStickerOrigin(chatId, targetMsg);
 
-          if (!targetTgs || !targetMsg) {
+          if (!resolvedOrigin || !targetMsg) {
             await sendMessage(
               env.BOT_TOKEN,
               chatId,
-              "🎲 برای رنگ‌آمیزی تصادفی، روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس <code>/r</code>",
+              "🎲 برای رنگ‌آمیزی تصادفی هماهنگ، روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس <code>/r</code>",
               { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
               fetchImpl,
               { replyToMessageId: msg.message_id, messageThreadId: threadId }
@@ -2003,17 +2644,20 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "group_cooldown" });
           }
 
+          const { origin, originKey } = resolvedOrigin;
           const result = await executeInstantRecolor({
             chatId,
             threadId,
             replyToMessageId: targetMsg.message_id,
-            targetFileId: targetTgs.fileId,
-            targetFileName: targetTgs.fileName,
-            emoji: targetMsg.sticker?.emoji || "✨",
+            targetFileId: origin.fileId,
+            targetFileName: origin.fileName,
+            emoji: origin.emoji || "✨",
             mode: "random",
             isGroup: true,
             botUsername: resolvedBot,
-            setName: targetMsg.sticker?.set_name,
+            setName: origin.profileSetName || origin.setName,
+            origin,
+            originKey,
           });
           return c.json({ ok: true, handled: "group_random_recolor", label: result.ok ? result.label : "" });
         }
@@ -2099,25 +2743,43 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
+      if (privCmd && (privCmd.cmd === "ai" || privCmd.cmd === "theme" || privCmd.cmd === "تم")) {
+        const aiRes = await handleAiCommand({
+          chatId,
+          msg,
+          arg: privCmd.arg,
+          senderId,
+          isGroup: false,
+          botUsername: env.BOT_USERNAME || "",
+          effectiveCdMs: 0,
+          aiAdminsOnly: false,
+        });
+        return c.json(aiRes);
+      }
+
       if (privCmd && (privCmd.cmd === "c" || privCmd.cmd === "color" || privCmd.cmd === "r" || privCmd.cmd === "random")) {
         const targetMsg = extractTgsFileFromMessage(msg.reply_to_message)
           ? msg.reply_to_message!
           : extractTgsFileFromMessage(msg)
             ? msg
             : null;
-        const targetTgs = targetMsg ? extractTgsFileFromMessage(targetMsg) : null;
-        if (targetTgs && targetMsg) {
+        const resolvedOrigin = resolveStickerOrigin(chatId, targetMsg);
+        if (resolvedOrigin && targetMsg) {
+          const { origin, originKey } = resolvedOrigin;
           const isRand = privCmd.cmd === "r" || privCmd.cmd === "random" || !privCmd.arg;
           const isHexArg = !isRand && /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(privCmd.arg);
           const result = await executeInstantRecolor({
             chatId,
             replyToMessageId: targetMsg.message_id,
-            targetFileId: targetTgs.fileId,
-            targetFileName: targetTgs.fileName,
-            emoji: targetMsg.sticker?.emoji || "✨",
+            targetFileId: origin.fileId,
+            targetFileName: origin.fileName,
+            emoji: origin.emoji || "✨",
             mode: isRand ? "random" : isHexArg ? "hex" : "template",
             query: privCmd.arg,
             isGroup: false,
+            setName: origin.profileSetName || origin.setName,
+            origin,
+            originKey,
           });
           if (!result.ok) {
             await sendMessage(
@@ -2211,7 +2873,7 @@ export function createApp(options: CreateAppOptions = {}) {
         learnDrafts.set(String(chatId), { profile, sampleLottie, thumbImages, manualMode: false, visionNote, updatedAt: Date.now() });
         const screen = buildPackLearnEditorScreen(profile, {
           manualMode: false,
-          hasVisionKey: Boolean(env.GEMINI_API_KEY),
+          hasVisionKey: hasConfiguredGeminiKey(env),
           visionNote,
         });
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {
@@ -2299,13 +2961,17 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (/^\/start(\s|@|$)/i.test(text) && !startDeepMatch) {
-        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
-          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
-        }));
+        const [{ catalog }, { catalog: profCat }] = await Promise.all([
+          readGlobalCatalog(env, fetchImpl).catch(() => ({
+            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+          })),
+          packStore.readCatalog(env, fetchImpl, false),
+        ]);
         const screen = buildHomeScreen({
           launchUrl,
           duckUrl,
           templateCount: catalog.templates.length,
+          profileCount: profCat.profiles.length,
           isAdmin: senderIsAdmin,
         });
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
@@ -2428,20 +3094,33 @@ export function createApp(options: CreateAppOptions = {}) {
       const packUrl = buildMiniAppLink(miniAppBase, apiOrigin, pack.name);
       const kindLabel = pack.sticker_type === "custom_emoji" ? "ایموجی کاستوم متحرک" : "استیکر متحرک";
       const packNameLow = pack.name.trim().toLowerCase();
-      const isDuckPack = packNameLow === "utyaduck" || /utya|duck/i.test(pack.name);
+      const pvOriginResolved = hasDirectTgsMessage ? resolveStickerOrigin(chatId, msg) : null;
+      const pvOriginKey = pvOriginResolved?.originKey;
+      const knownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null);
       let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
-      if (hasDirectTgsMessage && !isDuckPack) {
+      if (hasDirectTgsMessage) {
         const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
           catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
         }));
-        packQuickButtons = tplCat.templates
+        const packTpls = tplCat.templates
           .map((t, idx) => ({ t, idx }))
-          .filter(({ t }) => (resolveTemplatePack(t) || "").toLowerCase() === packNameLow)
-          .slice(0, 5)
-          .map(({ t, idx }) => ({
-            label: `🎨 ${(t.shortLabel || t.name).slice(0, 14)}`,
-            callbackData: `rc:tpl:${idx}`,
+          .filter(({ t }) => (resolveTemplatePack(t) || "").toLowerCase() === packNameLow);
+        if (packTpls.length > 0) {
+          packQuickButtons = packTpls.slice(0, 5).map(({ t, idx }) => {
+            const pure = stripThemeCharacterPrefix(t.name, t.shortLabel);
+            const rec = findCanonicalRecipeMatch(pure);
+            const em = rec ? THEME_EMOJI_BY_SLUG[rec.slug] || "🎨" : "🎨";
+            return {
+              label: `${em} ${pure.slice(0, 14)}`,
+              callbackData: `rc:tpl:${idx}`,
+            };
+          });
+        } else if (knownProf && pvOriginKey) {
+          packQuickButtons = PACK_SPECIALIZED_RECIPES.slice(0, 5).map((rec) => ({
+            label: `${THEME_EMOJI_BY_SLUG[rec.slug] || "🎨"} ${rec.shortLabel.slice(0, 14)}`,
+            callbackData: `ai:tpl:${pvOriginKey}:${rec.slug}`.slice(0, 64),
           }));
+        }
       }
 
       await sendMessage(
@@ -2450,21 +3129,23 @@ export function createApp(options: CreateAppOptions = {}) {
         [
           `📦 <b>${escapeHtml(pack.title)}</b>`,
           `تعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
-          ...(packQuickButtons.length > 0 ? [`✨ <b>${packQuickButtons.length}+ قالب تخصصی</b> آماده برای این پک`] : []),
+          ...(knownProf || packQuickButtons.length > 0
+            ? ["🧠 <b>شناخته‌شده در مغز AI</b> · ۱۲ تم اختصاصی آماده است"]
+            : hasDirectTgsMessage
+              ? ["🧩 <i>این پک هنوز تحلیل نشده — دکمه «تحلیل با AI» را بزن تا ۱۲ تم اختصاصی‌اش ساخته شود.</i>"]
+              : []),
           "",
           hasDirectTgsMessage
-            ? "می‌تونی همین استیکر را <b>فوری داخل چت</b> رنگ کنی یا کل پک را یکجا در استودیو بسازی:"
-            : "دکمه پایین را بزن تا کل پک مستقیم در استودیو باز شود و رنگ‌آمیزی کنی:",
-          ...(senderIsAdmin && !isDuckPack && packQuickButtons.length === 0
-            ? ["", "👑 <i>ادمین: با دکمه سبز پایین آناتومی این پک را تحلیل کن و ۱۲ قالب تخصصی اختصاصی‌اش را بساز.</i>"]
-            : []),
+            ? "همین استیکر را با یک لمس رنگ کن یا کل پک را در استودیو بساز:"
+            : "دکمه پایین را بزن تا کل پک مستقیم در استودیو باز شود:",
         ].join("\n"),
         buildStickerActionKeyboard({
           primaryLabel: `🎨 رنگ‌آمیزی کل پک (${animatedCount})`,
           primaryUrl: packUrl,
           hasInstantRecolor: hasDirectTgsMessage,
-          isDuckPack,
+          originKey: pvOriginKey,
           packQuickButtons,
+          showAiLearnKey: !knownProf && packQuickButtons.length === 0 ? pvOriginKey : undefined,
           adminLearnSetName: senderIsAdmin ? pack.name : undefined,
         }),
         fetchImpl,

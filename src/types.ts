@@ -12,6 +12,7 @@ export interface AppEnv {
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_API_KEYS?: string;
   GEMINI_VISION_MODEL?: string;
 }
 
@@ -207,6 +208,7 @@ export interface GroupSettings {
   enabled: boolean;
   cooldownSec: number;
   adminsOnly: boolean;
+  aiAdminsOnly?: boolean;
   defaultTheme?: GroupThemeConfig | null;
   groupPack?: GroupPackRecord | null;
   updatedAt: number;
@@ -251,4 +253,15 @@ export interface PackProfilesCatalog {
   version: number;
   updatedAt: number;
   profiles: PackProfile[];
+}
+
+export interface StickerOriginRecord {
+  fileId: string;
+  fileName: string;
+  fileUniqueId?: string;
+  setName?: string;
+  emoji?: string;
+  profileSetName?: string;
+  thumbFileId?: string;
+  createdAt: number;
 }

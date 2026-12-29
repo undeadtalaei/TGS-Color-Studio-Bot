@@ -23,6 +23,19 @@ function fromBase64Utf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+function cleanGroupThemeLabel(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return s;
+  const bulletIdx = s.lastIndexOf("•");
+  if (bulletIdx >= 0 && bulletIdx < s.length - 1) {
+    const after = s.slice(bulletIdx + 1).trim();
+    // Preserve dual-color names like "قرمز • آبی" while stripping "گیلاس بازیگوش • سایبرپانک"
+    const before = s.slice(0, bulletIdx).trim();
+    if (before !== "قرمز" && after.length >= 2) return after;
+  }
+  return s.replace(/^اردک\s+/u, "").trim() || s;
+}
+
 export function defaultGroupSettings(chatId: number, title?: string): GroupSettings {
   return {
     chatId,
@@ -30,6 +43,7 @@ export function defaultGroupSettings(chatId: number, title?: string): GroupSetti
     enabled: true,
     cooldownSec: 8,
     adminsOnly: false,
+    aiAdminsOnly: true,
     defaultTheme: null,
     groupPack: null,
     updatedAt: 0,
@@ -54,6 +68,13 @@ function normalizeStore(raw: unknown): GroupSettingsStore {
         enabled: v.enabled !== false,
         cooldownSec: Math.max(0, Math.min(120, Number(v.cooldownSec ?? 8) || 8)),
         adminsOnly: Boolean(v.adminsOnly),
+        aiAdminsOnly: v.aiAdminsOnly !== false,
+        defaultTheme: v.defaultTheme
+          ? {
+              ...v.defaultTheme,
+              label: cleanGroupThemeLabel(v.defaultTheme.label),
+            }
+          : null,
       };
     }
   }

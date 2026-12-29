@@ -1949,3 +1949,387 @@ describe("3-Tone Accent Shading & UtyaDuck Corruption Guard (v2.6.0)", () => {
     ).rejects.toThrow(/UtyaDuck/);
   });
 });
+
+describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names, aiAdminsOnly & Zero Leakage", () => {
+  it("classifies bright body highlight (#FCEE21) as highlight (not stroke) in local anatomy fallback", () => {
+    const duckLottie = {
+      v: "5.7.0",
+      fr: 30,
+      ip: 0,
+      op: 30,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          nm: "Body",
+          shapes: [
+            { ty: "fl", c: { a: 0, k: [1, 213 / 255, 39 / 255, 1] } }, // #FFD527
+            { ty: "fl", c: { a: 0, k: [1, 213 / 255, 39 / 255, 1] } },
+            { ty: "st", c: { a: 0, k: [250 / 255, 144 / 255, 22 / 255, 1] } }, // #FA9016
+            { ty: "st", c: { a: 0, k: [252 / 255, 238 / 255, 33 / 255, 1] } }, // #FCEE21 (bright highlight even on stroke!)
+            { ty: "fl", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const prof = analyzePackAnatomy([duckLottie], { setName: "UtyaDuckFull", title: "Utya Duck 2" });
+    const hi = prof.parts.find((p) => p.hex.toUpperCase() === "#FCEE21");
+    const st = prof.parts.find((p) => p.hex.toUpperCase() === "#FA9016");
+    expect(hi?.role).toBe("highlight");
+    expect(st?.role).toBe("stroke");
+  });
+
+  it("handles /ai in groups: shows all 12 pure theme names on known pack, enforces Source-of-Truth on reply to recolored sticker, and isolates random recolor", async () => {
+    const cherryLottie = {
+      v: "5.7.0",
+      fr: 30,
+      ip: 0,
+      op: 30,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          nm: "Cherry",
+          shapes: [
+            { ty: "fl", c: { a: 0, k: [0.957, 0.133, 0.431, 1] } }, // #F4226E body
+            { ty: "st", c: { a: 0, k: [0.302, 0.059, 0.039, 1] } }, // #4D0F0A stroke
+            { ty: "fl", c: { a: 0, k: [0.114, 0.839, 0.839, 1] } }, // #1DD6D6 stem accent
+            { ty: "fl", c: { a: 0, k: [1, 1, 1, 1] } }, // #FFFFFF eye
+          ],
+        },
+      ],
+    };
+    const cherryBytes = await compressLottieToTgs(cherryLottie);
+
+    const hotCherryProfile = {
+      id: "pack_hotcherry",
+      setName: "HotCherry",
+      title: "گیلاس بازیگوش",
+      icon: "🍒",
+      sampleCount: 6,
+      preserveProps: true,
+      accentLabel: "ساقه گیلاس",
+      fingerprint: ["#F4226E", "#4D0F0A", "#1DD6D6"],
+      parts: [
+        { hex: "#F4226E", role: "body", coverage: 1, fillCount: 35, strokeCount: 0, label: "بدنه" },
+        { hex: "#4D0F0A", role: "stroke", coverage: 1, fillCount: 0, strokeCount: 84, label: "دورخط" },
+        { hex: "#1DD6D6", role: "accent", coverage: 1, fillCount: 15, strokeCount: 0, label: "ساقه" },
+        { hex: "#FFFFFF", role: "protected", coverage: 1, fillCount: 6, strokeCount: 0, label: "چشم" },
+      ],
+      updatedAt: 1,
+    };
+
+    const fetchedFileIds: string[] = [];
+    const sentStickers: Array<{ msgId: number; bytes: Uint8Array; markup: string }> = [];
+    let lastKeyboard: Array<Array<{ text: string; callback_data?: string }>> = [];
+    let msgSeq = 700;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("assets/pack-profiles.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, profiles: [hotCherryProfile] }), { status: 200 });
+      }
+      if (url.includes("assets/global-templates.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, templates: [] }), { status: 200 });
+      }
+      if (url.includes("assets/group-settings.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, groups: {} }), { status: 200 });
+      }
+      if (url.includes("/getFile")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { file_id: string };
+        fetchedFileIds.push(body.file_id);
+        return new Response(JSON.stringify({ ok: true, result: { file_id: body.file_id, file_path: `${body.file_id}.tgs` } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(cherryBytes, { status: 200 });
+      }
+      if (url.includes("/sendMessage")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { reply_markup?: { inline_keyboard?: typeof lastKeyboard } };
+        lastKeyboard = body.reply_markup?.inline_keyboard || [];
+        return new Response(JSON.stringify({ ok: true, result: { message_id: ++msgSeq } }), { status: 200 });
+      }
+      if (url.includes("/sendSticker")) {
+        const fd = init?.body as FormData;
+        const file = fd.get("sticker") as Blob;
+        const arr = new Uint8Array(await file.arrayBuffer());
+        const markup = String(fd.get("reply_markup") || "");
+        const mid = ++msgSeq;
+        sentStickers.push({ msgId: mid, bytes: arr, markup });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              message_id: mid,
+              sticker: { file_id: `recolored_file_${mid}`, file_unique_id: `uniq_${mid}`, is_animated: true, emoji: "🍒" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+
+    // 1) /ai on known HotCherry sticker -> shows all 12 pure theme buttons without "گیلاس" or "اردک" prefix
+    const rMenu = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9001,
+          message: {
+            message_id: 101,
+            chat: { id: -1001234, type: "supergroup", title: "Test Group" },
+            from: { id: 555, first_name: "Ali" },
+            text: "/ai",
+            reply_to_message: {
+              message_id: 100,
+              chat: { id: -1001234, type: "supergroup" },
+              sticker: { file_id: "ORIG_CHERRY_RAW", file_unique_id: "orig_u1", is_animated: true, set_name: "HotCherry", emoji: "🍒" },
+            },
+          },
+        }),
+      },
+      env
+    );
+    const jMenu = (await rMenu.json()) as { handled: string };
+    expect(jMenu.handled).toBe("ai_known_picker");
+    const flatMenu = lastKeyboard.flat();
+    const themeBtns = flatMenu.filter((b) => String(b.callback_data || "").startsWith("ai:tpl:"));
+    expect(themeBtns.length).toBe(12);
+    expect(themeBtns.some((b) => b.text.includes("سایبرپانک"))).toBe(true);
+    expect(themeBtns.some((b) => b.text.includes("اردک") || b.text.includes("گیلاس"))).toBe(false);
+
+    // 2) Direct /ai سایبرپانک on original sticker
+    const rCyber = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9002,
+          message: {
+            message_id: 102,
+            chat: { id: -1001234, type: "supergroup", title: "Test Group" },
+            from: { id: 555, first_name: "Ali" },
+            text: "/ai سایبرپانک",
+            reply_to_message: {
+              message_id: 100,
+              chat: { id: -1001234, type: "supergroup" },
+              sticker: { file_id: "ORIG_CHERRY_RAW", file_unique_id: "orig_u1", is_animated: true, set_name: "HotCherry", emoji: "🍒" },
+            },
+          },
+        }),
+      },
+      env
+    );
+    const jCyber = (await rCyber.json()) as { handled: string; label: string };
+    expect(jCyber.handled).toBe("ai_direct_recolor");
+    expect(jCyber.label).toBe("سایبرپانک");
+    expect(sentStickers.length).toBe(1);
+    const cyberMsgId = sentStickers[0].msgId;
+
+    // 3) Reply "/ai کروم" ON THE RECOLORED CYBERPUNK STICKER -> MUST resolve back to ORIG_CHERRY_RAW (Source-of-Truth)!
+    fetchedFileIds.length = 0;
+    const rChrome = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9003,
+          message: {
+            message_id: 103,
+            chat: { id: -1001234, type: "supergroup", title: "Test Group" },
+            from: { id: 556, first_name: "Sara" },
+            text: "/ai کروم",
+            reply_to_message: {
+              message_id: cyberMsgId,
+              chat: { id: -1001234, type: "supergroup" },
+              sticker: { file_id: `recolored_file_${cyberMsgId}`, file_unique_id: `uniq_${cyberMsgId}`, is_animated: true, emoji: "🍒" },
+            },
+          },
+        }),
+      },
+      env
+    );
+    const jChrome = (await rChrome.json()) as { handled: string; label: string };
+    expect(jChrome.handled).toBe("ai_direct_recolor");
+    expect(jChrome.label).toBe("کروم یاسی");
+    expect(fetchedFileIds).toEqual(["ORIG_CHERRY_RAW"]);
+  });
+
+  it("enforces aiAdminsOnly on /ai unknown pack analysis in groups and allows toggling via gs:toggle_ai_admins", async () => {
+    const frogLottie = {
+      v: "5.7.0",
+      fr: 30,
+      ip: 0,
+      op: 30,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          nm: "Frog",
+          shapes: [
+            { ty: "fl", c: { a: 0, k: [0.2, 0.78, 0.35, 1] } },
+            { ty: "st", c: { a: 0, k: [0.08, 0.42, 0.16, 1] } },
+            { ty: "fl", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const frogBytes = await compressLottieToTgs(frogLottie);
+
+    let lastKeyboard: Array<Array<{ text: string; callback_data?: string }>> = [];
+    let lastAlert = "";
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("assets/pack-profiles.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, profiles: [] }), { status: 200 });
+      }
+      if (url.includes("assets/global-templates.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, templates: [] }), { status: 200 });
+      }
+      if (url.includes("assets/group-settings.json")) {
+        return new Response(JSON.stringify({ version: 1, updatedAt: 1, groups: {} }), { status: 200 });
+      }
+      if (url.includes("/getChatMember")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { user_id: number };
+        const status = body.user_id === 900 ? "administrator" : "member";
+        return new Response(JSON.stringify({ ok: true, result: { status, user: { id: body.user_id, first_name: "U" } } }), { status: 200 });
+      }
+      if (url.includes("/getStickerSet")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              name: "GreenFrogPack",
+              title: "Green Frog",
+              sticker_type: "regular",
+              stickers: [{ file_id: "FROG_1", file_unique_id: "fu1", is_animated: true, emoji: "🐸" }],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "FROG_1", file_path: "frog.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(frogBytes, { status: 200 });
+      }
+      if (url.includes("/sendMessage") || url.includes("/editMessageText")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { reply_markup?: { inline_keyboard?: typeof lastKeyboard } };
+        if (body.reply_markup?.inline_keyboard) lastKeyboard = body.reply_markup.inline_keyboard;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 801 } }), { status: 200 });
+      }
+      if (url.includes("/answerCallbackQuery")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { text?: string };
+        lastAlert = body.text || "";
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+
+    // 1) Admin runs /ai on unknown GreenFrogPack -> gets ai:learn button
+    const rUnk = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9101,
+          message: {
+            message_id: 201,
+            chat: { id: -1009999, type: "supergroup", title: "Frog Group" },
+            from: { id: 900, first_name: "Admin" },
+            text: "/ai",
+            reply_to_message: {
+              message_id: 200,
+              chat: { id: -1009999, type: "supergroup" },
+              sticker: { file_id: "FROG_1", file_unique_id: "fu1", is_animated: true, set_name: "GreenFrogPack", emoji: "🐸" },
+            },
+          },
+        }),
+      },
+      env
+    );
+    const jUnk = (await rUnk.json()) as { handled: string; can_analyze: boolean };
+    expect(jUnk.handled).toBe("ai_unknown_pack");
+    expect(jUnk.can_analyze).toBe(true);
+    const learnBtn = lastKeyboard.flat().find((b) => String(b.callback_data || "").startsWith("ai:learn:"));
+    expect(learnBtn).toBeTruthy();
+
+    // 2) Non-admin tries clicking ai:learn -> blocked because aiAdminsOnly defaults to true!
+    const rBlocked = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9102,
+          callback_query: {
+            id: "cb_block_ai",
+            from: { id: 555, first_name: "Member" },
+            data: learnBtn!.callback_data,
+            message: { message_id: 801, chat: { id: -1009999, type: "supergroup", title: "Frog Group" } },
+          },
+        }),
+      },
+      env
+    );
+    expect(((await rBlocked.json()) as { handled: string }).handled).toBe("ai_learn_forbidden");
+    expect(lastAlert).toContain("ادمین");
+
+    // 3) Admin toggles gs:toggle_ai_admins -> opens AI analysis to all members!
+    const rToggle = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9103,
+          callback_query: {
+            id: "cb_toggle_ai",
+            from: { id: 900, first_name: "Admin" },
+            data: "gs:toggle_ai_admins",
+            message: { message_id: 801, chat: { id: -1009999, type: "supergroup", title: "Frog Group" } },
+          },
+        }),
+      },
+      env
+    );
+    const jToggle = (await rToggle.json()) as { handled: string; aiAdminsOnly: boolean };
+    expect(jToggle.handled).toBe("gs_toggle_ai_admins");
+    expect(jToggle.aiAdminsOnly).toBe(false);
+
+    // 4) Now regular member clicks ai:learn -> succeeds, builds 12 canonical themes, opens 12-theme picker!
+    const rLearnOk = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 9104,
+          callback_query: {
+            id: "cb_learn_ok",
+            from: { id: 555, first_name: "Member" },
+            data: learnBtn!.callback_data,
+            message: { message_id: 801, chat: { id: -1009999, type: "supergroup", title: "Frog Group" } },
+          },
+        }),
+      },
+      env
+    );
+    const jLearnOk = (await rLearnOk.json()) as { handled: string; generated_count: number };
+    expect(jLearnOk.handled).toBe("ai_learned_and_generated");
+    expect(jLearnOk.generated_count).toBe(12);
+    expect(lastKeyboard.flat().filter((b) => String(b.callback_data || "").startsWith("ai:tpl:")).length).toBe(12);
+  });
+});

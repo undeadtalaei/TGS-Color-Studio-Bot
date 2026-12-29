@@ -6,11 +6,34 @@ import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-au
 import {
   buildDuckTemplateFromLottie,
   buildPaletteTemplateFromLottie,
+  compressLottieToTgs,
   decompressTgsToLottie,
   isValidHex,
   normalizeHex,
   parseAdminTemplateIntent,
+  recolorLottieRandom,
+  recolorLottieWithTemplate,
 } from "./tgs-analyzer.js";
+import {
+  ADMIN_BOT_COMMANDS,
+  DEFAULT_BOT_COMMANDS,
+  QUICK_RECOLOR_PRESETS,
+  buildAdminConfirmDeleteScreen,
+  buildAdminHomeScreen,
+  buildAdminListScreen,
+  buildDuckGalleryScreen,
+  buildHelpScreen,
+  buildHomeScreen,
+  buildQuickPacksScreen,
+  buildRecoloredStickerKeyboard,
+  buildStickerActionKeyboard,
+  buildTemplateDetailScreen,
+  btnDanger,
+  btnGlass,
+  btnPrimary,
+  btnSuccess,
+  type GalleryCategory,
+} from "./bot-ui.js";
 import {
   deleteGlobalTemplate,
   isAdminUser,
@@ -35,8 +58,12 @@ import {
   paceFloodControl,
   resolveBotUsername,
   getTelegramWebhookInfo,
+  editMessageText,
+  sendChatAction,
   sendMessage,
+  sendSticker,
   sendTgsDocument,
+  setMyCommands,
   setTelegramMenuButton,
   setTelegramWebhook,
   TelegramApiError,
@@ -169,7 +196,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.4.3",
+      version: "2.0.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -208,6 +235,23 @@ export function createApp(options: CreateAppOptions = {}) {
       const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
       await setTelegramWebhook(env.BOT_TOKEN, { url: webhookUrl, secretToken: env.WEBHOOK_SECRET }, fetchImpl);
       await setTelegramMenuButton(env.BOT_TOKEN, { text: "🎨 TGS Studio", url: menuUrl }, fetchImpl);
+      try {
+        await setMyCommands(env.BOT_TOKEN, DEFAULT_BOT_COMMANDS, undefined, fetchImpl);
+        const adminIds = (env.ADMIN_IDS || "")
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        for (const adminChatId of adminIds) {
+          await setMyCommands(
+            env.BOT_TOKEN,
+            ADMIN_BOT_COMMANDS,
+            { type: "chat", chat_id: adminChatId },
+            fetchImpl
+          ).catch(() => {});
+        }
+      } catch {
+        // Non-fatal if setMyCommands is mocked or rate-limited
+      }
       const info = await getTelegramWebhookInfo(env.BOT_TOKEN, fetchImpl);
       return c.json({
         ok: true,
@@ -252,6 +296,29 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
+    const botVersion = "2.0.0";
+
+    const sendOrEdit = async (
+      chatIdTarget: number,
+      messageIdTarget: number | undefined,
+      screen: { text: string; replyMarkup: Record<string, unknown> }
+    ): Promise<void> => {
+      if (messageIdTarget) {
+        await editMessageText(
+          env.BOT_TOKEN,
+          {
+            chatId: chatIdTarget,
+            messageId: messageIdTarget,
+            text: screen.text,
+            replyMarkup: screen.replyMarkup,
+          },
+          fetchImpl
+        );
+      } else {
+        await sendMessage(env.BOT_TOKEN, chatIdTarget, screen.text, screen.replyMarkup, fetchImpl);
+      }
+    };
+
     if (update.inline_query?.id) {
       const iq = update.inline_query;
       const q = (iq.query || "").trim();
@@ -271,28 +338,69 @@ export function createApp(options: CreateAppOptions = {}) {
               parse_mode: "HTML",
             },
             reply_markup: {
-              inline_keyboard: [[{ text: "🎨 باز کردن پک در استودیو", url: deepLink }]],
+              inline_keyboard: [[btnPrimary("🎨 باز کردن پک در استودیو", { url: deepLink })]],
             },
           });
         }
+
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const qLower = q.toLowerCase();
+        const matchedTemplates = q
+          ? catalog.templates.filter((t) =>
+              `${t.name} ${t.shortLabel || ""} ${t.description || ""} ${t.id}`.toLowerCase().includes(qLower)
+            )
+          : catalog.templates.slice(0, 5);
+
+        for (const tpl of matchedTemplates.slice(0, 8)) {
+          const pc = tpl.previewColors;
+          const colorLine = pc
+            ? `بدنه: <code>${escapeHtml(pc.body)}</code> • دورخط: <code>${escapeHtml(pc.stroke)}</code>`
+            : `${tpl.mappings.length} نگاشت رنگی دقیق`;
+          results.push({
+            type: "article",
+            id: `tpl_${tpl.id}`.slice(0, 64),
+            title: `🦆 ${tpl.name}`,
+            description: (tpl.description || tpl.group).slice(0, 120),
+            input_message_content: {
+              message_text: [
+                `🎨 <b>قالب آماده: ${escapeHtml(tpl.name)}</b>`,
+                `<i>${escapeHtml(tpl.description || tpl.group)}</i>`,
+                colorLine,
+                "",
+                "دکمه پایین را بزن تا پک اردک مستقیم در استودیو باز شود:",
+              ].join("\n"),
+              parse_mode: "HTML",
+            },
+            reply_markup: {
+              inline_keyboard: [
+                [btnPrimary("🎨 اعمال روی پک اردک", { url: `${TME_BASE}/${botUsername}?start=pack_UtyaDuck` })],
+                [btnGlass("✨ باز کردن ربات استودیو", { url: `${TME_BASE}/${botUsername}` })],
+              ],
+            },
+          });
+        }
+
         results.push({
           type: "article",
           id: "studio_duck_demo",
           title: "🦆 رنگ‌آمیزی پک اردک (تست سریع)",
           description: "ارسال کارت شروع سریع با پک متحرک UtyaDuck در TGS Color Studio",
           input_message_content: {
-            message_text: "✨ <b>TGS Color Studio</b> — تغییر رنگ استیکرهای متحرک (.tgs) در چند ثانیه و ساخت پک جدید مستقیم در تلگرام!",
+            message_text:
+              "✨ <b>TGS Color Studio</b> — تغییر رنگ استیکرهای متحرک (.tgs) در چند ثانیه و ساخت پک جدید مستقیم در تلگرام!",
             parse_mode: "HTML",
           },
           reply_markup: {
             inline_keyboard: [
-              [{ text: "🦆 شروع سریع با پک اردک", url: `${TME_BASE}/${botUsername}?start=pack_UtyaDuck` }],
-              [{ text: "🎨 باز کردن ربات استودیو", url: `${TME_BASE}/${botUsername}` }],
+              [btnSuccess("🦆 شروع سریع با پک اردک", { url: `${TME_BASE}/${botUsername}?start=pack_UtyaDuck` })],
+              [btnGlass("🎨 باز کردن ربات استودیو", { url: `${TME_BASE}/${botUsername}` })],
             ],
           },
         });
-        await answerInlineQuery(env.BOT_TOKEN, { inlineQueryId: iq.id, results }, fetchImpl);
-        return c.json({ ok: true, handled: "inline_query", count: results.length });
+        await answerInlineQuery(env.BOT_TOKEN, { inlineQueryId: iq.id, results: results.slice(0, 15) }, fetchImpl);
+        return c.json({ ok: true, handled: "inline_query", count: Math.min(results.length, 15) });
       } catch (err) {
         return c.json({ ok: false, error: err instanceof Error ? err.message : "Inline query error" }, 200);
       }
@@ -303,49 +411,271 @@ export function createApp(options: CreateAppOptions = {}) {
       const data = String(cq.data || "");
       const fromId = cq.from?.id;
       const chatIdCb = cq.message?.chat?.id || fromId;
-      if (!isAdminUser(env, fromId)) {
-        await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "فقط ادمین دسترسی دارد", showAlert: true }, fetchImpl);
-        return c.json({ ok: true, handled: "callback_forbidden" });
-      }
+      const msgIdCb = cq.message?.message_id;
+      const cbIsAdmin = isAdminUser(env, fromId);
+      const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+      const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
+
       try {
-        if (data === "adm:list") {
-          const { catalog } = await readGlobalCatalog(env, fetchImpl);
+        if (data === "nav:noop") {
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
-          if (!catalog.templates.length) {
-            await sendMessage(env.BOT_TOKEN, chatIdCb, "📋 هنوز هیچ قالب جهانی ثبت نشده است.", undefined, fetchImpl);
-            return c.json({ ok: true, handled: "admin_list_empty" });
-          }
-          const rows = catalog.templates.slice(0, 15).map((t) => [
-            { text: `🗑 حذف: ${t.name} (${t.group})`, callback_data: `adm:del:${t.id}`.slice(0, 64) },
-          ]);
-          await sendMessage(
-            env.BOT_TOKEN,
-            chatIdCb,
-            `📋 <b>قالب‌های جهانی فعال (${catalog.templates.length})</b>\nبرای حذف هر قالب روی دکمه‌اش بزن:`,
-            { inline_keyboard: rows },
-            fetchImpl
-          );
-          return c.json({ ok: true, handled: "admin_list" });
+          return c.json({ ok: true, handled: "nav_noop" });
         }
-        if (data.startsWith("adm:del:")) {
-          const idToDel = data.slice(8).trim();
-          const { removed } = await deleteGlobalTemplate(env, idToDel, fetchImpl);
-          await answerCallbackQuery(
-            env.BOT_TOKEN,
-            { callbackQueryId: cq.id, text: removed ? `«${removed.name}» حذف شد ✓` : "این قالب قبلاً حذف شده" },
-            fetchImpl
+
+        if (data === "nav:home") {
+          const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+          }));
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          const screen = buildHomeScreen({
+            launchUrl,
+            duckUrl,
+            templateCount: catalog.templates.length,
+            isAdmin: cbIsAdmin,
+          });
+          await sendOrEdit(chatIdCb, msgIdCb, screen);
+          return c.json({ ok: true, handled: "nav_home" });
+        }
+
+        if (data === "nav:help") {
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          await sendOrEdit(chatIdCb, msgIdCb, buildHelpScreen(launchUrl));
+          return c.json({ ok: true, handled: "nav_help" });
+        }
+
+        if (data === "nav:packs") {
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          const screen = buildQuickPacksScreen(
+            (setName) => buildMiniAppLink(miniAppBase, apiOrigin, setName),
+            launchUrl
           );
-          if (removed) {
-            await sendMessage(
+          await sendOrEdit(chatIdCb, msgIdCb, screen);
+          return c.json({ ok: true, handled: "nav_packs" });
+        }
+
+        if (data.startsWith("nav:ducks:")) {
+          const parts = data.split(":");
+          const catRaw = (parts[2] || "all") as GalleryCategory;
+          const cat: GalleryCategory = ["all", "metal", "neon", "cool", "warm"].includes(catRaw) ? catRaw : "all";
+          const page = Math.max(0, Number(parts[3] || 0) || 0);
+          const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+          }));
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          const screen = buildDuckGalleryScreen({
+            allTemplates: catalog.templates,
+            cat,
+            page,
+            duckUrl,
+          });
+          await sendOrEdit(chatIdCb, msgIdCb, screen);
+          return c.json({ ok: true, handled: "nav_ducks", cat, page });
+        }
+
+        if (data.startsWith("nav:tpl:")) {
+          const parts = data.split(":");
+          const idx = Number(parts[2] ?? -1);
+          const backCat = (parts[3] || "all") as GalleryCategory;
+          const backPage = Math.max(0, Number(parts[4] || 0) || 0);
+          const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+          }));
+          const tpl = idx >= 0 && idx < catalog.templates.length ? catalog.templates[idx] : null;
+          if (!tpl) {
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "قالب پیدا نشد", showAlert: true }, fetchImpl);
+            return c.json({ ok: true, handled: "nav_tpl_missing" });
+          }
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          await sendOrEdit(
+            chatIdCb,
+            msgIdCb,
+            buildTemplateDetailScreen({ template: tpl, duckUrl, backCat, backPage })
+          );
+          return c.json({ ok: true, handled: "nav_tpl", template_id: tpl.id });
+        }
+
+        if (data.startsWith("rc:")) {
+          const presetKey = data.slice(3).trim();
+          const sourceMsg = cq.message?.reply_to_message || cq.message;
+          const targetTgs = extractTgsFileFromMessage(sourceMsg);
+          if (!targetTgs) {
+            await answerCallbackQuery(
               env.BOT_TOKEN,
-              chatIdCb,
-              `🗑 قالب جهانی <b>${escapeHtml(removed.name)}</b> با موفقیت برای همه حذف شد.`,
-              undefined,
+              {
+                callbackQueryId: cq.id,
+                text: "استیکر اصلی پیدا نشد — لطفاً استیکر متحرک را دوباره بفرست",
+                showAlert: true,
+              },
               fetchImpl
             );
+            return c.json({ ok: true, handled: "rc_missing_source" });
           }
-          return c.json({ ok: true, handled: "admin_deleted", id: idToDel });
+
+          await answerCallbackQuery(
+            env.BOT_TOKEN,
+            { callbackQueryId: cq.id, text: "⚡ در حال رنگ‌آمیزی فوری استیکر..." },
+            fetchImpl
+          );
+          await sendChatAction(env.BOT_TOKEN, chatIdCb, "choose_sticker", fetchImpl);
+
+          const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
+          if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
+          const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+          if (!upstream.ok) throw new Error(`خطای دانلود فایل (${upstream.status})`);
+          const rawBytes = new Uint8Array(await upstream.arrayBuffer());
+          const lottie = await decompressTgsToLottie(rawBytes);
+
+          let outLottie: Record<string, unknown>;
+          let labelUsed = "تصادفی";
+
+          if (presetKey === "random") {
+            const res = recolorLottieRandom(lottie);
+            outLottie = res.lottie;
+            labelUsed = `تصادفی (${res.hueShift}°)`;
+          } else {
+            const preset = QUICK_RECOLOR_PRESETS.find((p) => p.key === presetKey);
+            if (!preset) {
+              throw new Error("قالب رنگ فوری نامعتبر است");
+            }
+            const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+            }));
+            const liveMatch =
+              catalog.templates.find((t) => preset.matchIds.includes(t.id)) ||
+              catalog.templates.find((t) =>
+                preset.matchKeywords.some((kw) => t.name.includes(kw) || (t.shortLabel || "").includes(kw))
+              ) ||
+              preset.fallback;
+            const res = recolorLottieWithTemplate(lottie, liveMatch);
+            outLottie = res.lottie;
+            labelUsed = liveMatch.name;
+          }
+
+          const outBytes = await compressLottieToTgs(outLottie);
+          const studioUrl = buildMiniAppLink(miniAppBase, apiOrigin, {
+            fileId: targetTgs.fileId,
+            fileName: targetTgs.fileName,
+          });
+          const replyId = cq.message?.reply_to_message?.message_id || cq.message?.message_id;
+          const emoji = sourceMsg?.sticker?.emoji || "✨";
+
+          await sendSticker(
+            env.BOT_TOKEN,
+            {
+              chatId: chatIdCb,
+              bytes: outBytes,
+              emoji,
+              replyToMessageId: replyId,
+              replyMarkup: buildRecoloredStickerKeyboard(studioUrl),
+            },
+            fetchImpl
+          );
+          return c.json({ ok: true, handled: "instant_recolor", preset: presetKey, label: labelUsed, bytes: outBytes.byteLength });
         }
+
+        if (data === "nav:admin" || data.startsWith("adm:")) {
+          if (!cbIsAdmin) {
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: "فقط ادمین دسترسی دارد", showAlert: true },
+              fetchImpl
+            );
+            return c.json({ ok: true, handled: "callback_forbidden" });
+          }
+
+          if (data === "nav:admin") {
+            const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+            }));
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            await sendOrEdit(
+              chatIdCb,
+              msgIdCb,
+              buildAdminHomeScreen({
+                templateCount: catalog.templates.length,
+                hasGithubToken: Boolean(env.GITHUB_TOKEN),
+                launchUrl,
+                botVersion,
+              })
+            );
+            return c.json({ ok: true, handled: "admin_panel" });
+          }
+
+          if (data === "adm:health") {
+            const [{ catalog }, whInfo] = await Promise.all([
+              readGlobalCatalog(env, fetchImpl).catch(() => ({
+                catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+              })),
+              getTelegramWebhookInfo(env.BOT_TOKEN, fetchImpl).catch(() => ({
+                url: "",
+                pending_update_count: 0,
+                last_error_message: undefined,
+              })),
+            ]);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "وضعیت سلامت بررسی شد ✓" }, fetchImpl);
+            await sendOrEdit(chatIdCb, msgIdCb, {
+              text: [
+                "🩺 <b>گزارش سلامت سیستم</b>",
+                "",
+                `• نسخه ربات: <code>v${botVersion}</code>`,
+                `• قالب‌های جهانی: <b>${catalog.templates.length}</b>`,
+                `• گیت‌هاب Sync: <b>${env.GITHUB_TOKEN ? "فعال ✓" : "غیرفعال ⚠"}</b>`,
+                `• وب‌هوک فعال: <code>${escapeHtml(whInfo.url || "ثبت‌نشده")}</code>`,
+                `• صف پیام معلق: <b>${whInfo.pending_update_count ?? 0}</b>`,
+                ...(whInfo.last_error_message ? [`• آخرین خطا: <code>${escapeHtml(whInfo.last_error_message)}</code>`] : []),
+              ].join("\n"),
+              replyMarkup: {
+                inline_keyboard: [
+                  [btnGlass("↻ بررسی مجدد", { callback_data: "adm:health" }), btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" })],
+                ],
+              },
+            });
+            return c.json({ ok: true, handled: "admin_health" });
+          }
+
+          if (data === "adm:list" || data.startsWith("adm:list:")) {
+            const page = data.startsWith("adm:list:") ? Math.max(0, Number(data.slice(9)) || 0) : 0;
+            const { catalog } = await readGlobalCatalog(env, fetchImpl);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            await sendOrEdit(chatIdCb, msgIdCb, buildAdminListScreen(catalog.templates, page));
+            return c.json({ ok: true, handled: catalog.templates.length ? "admin_list" : "admin_list_empty" });
+          }
+
+          if (data.startsWith("adm:ask:")) {
+            const parts = data.split(":");
+            const absIdx = Number(parts[2] ?? -1);
+            const backPage = Math.max(0, Number(parts[3] || 0) || 0);
+            const { catalog } = await readGlobalCatalog(env, fetchImpl);
+            const target = absIdx >= 0 && absIdx < catalog.templates.length ? catalog.templates[absIdx] : null;
+            if (!target) {
+              await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "این قالب دیگر وجود ندارد", showAlert: true }, fetchImpl);
+              return c.json({ ok: true, handled: "admin_ask_missing" });
+            }
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            await sendOrEdit(chatIdCb, msgIdCb, buildAdminConfirmDeleteScreen(target, backPage));
+            return c.json({ ok: true, handled: "admin_ask_delete", id: target.id });
+          }
+
+          if (data.startsWith("adm:del:")) {
+            const idToDel = data.slice(8).trim();
+            const { removed } = await deleteGlobalTemplate(env, idToDel, fetchImpl);
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: removed ? `«${removed.name}» حذف شد ✓` : "این قالب قبلاً حذف شده" },
+              fetchImpl
+            );
+            if (removed) {
+              await sendOrEdit(chatIdCb, msgIdCb, {
+                text: `🗑 قالب جهانی <b>${escapeHtml(removed.name)}</b> با موفقیت برای همه حذف شد.`,
+                replyMarkup: {
+                  inline_keyboard: [[btnGlass("📋 بازگشت به لیست قالب‌ها", { callback_data: "adm:list:0" })]],
+                },
+              });
+            }
+            return c.json({ ok: true, handled: "admin_deleted", id: idToDel });
+          }
+        }
+
         await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
         return c.json({ ok: true, handled: "callback_noop" });
       } catch (err) {
@@ -369,13 +699,15 @@ export function createApp(options: CreateAppOptions = {}) {
       const text = (msg.text || msg.caption || "").trim();
       const senderId = msg.from?.id || chatId;
       const senderIsAdmin = isAdminUser(env, senderId);
+      const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
+      const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
 
       if (/^\/myid(\s|@|$)/i.test(text)) {
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
           `🆔 شناسه عددی تلگرام تو:\n<code>${senderId}</code>\n\n${senderIsAdmin ? "👑 وضعیت: <b>ادمین فعال ✓</b>" : "برای فعال شدن حالت ادمین، این عدد را در Vercel در متغیر <code>ADMIN_IDS</code> ثبت کن."}`,
-          undefined,
+          { inline_keyboard: [[btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })]] },
           fetchImpl
         );
         return c.json({ ok: true, handled: "myid", user_id: senderId, is_admin: senderIsAdmin });
@@ -392,55 +724,31 @@ export function createApp(options: CreateAppOptions = {}) {
           );
           return c.json({ ok: true, handled: "admin_denied" });
         }
-        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({ catalog: { version: 1, updatedAt: 0, templates: [] } }));
-        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
-        await sendMessage(
-          env.BOT_TOKEN,
-          chatId,
-          [
-            "👑 <b>پنل ادمین TGS Color Studio</b>",
-            "",
-            `• قالب‌های جهانی فعال: <b>${catalog.templates.length}</b>`,
-            `• ذخیره دائمی گیت‌هاب: <b>${env.GITHUB_TOKEN ? "متصل ✓" : "نیاز به GITHUB_TOKEN ⚠"}</b>`,
-            "",
-            "<b>روش سریع افزودن قالب برای همه کاربران:</b>",
-            "1️⃣ یک استیکر متحرک رنگ‌شده (مثلاً اردک سفید) بفرست، بعد روی همان استیکر <b>Reply</b> کن و بنویس:",
-            "<code>این حالت رنگ سفید اردکه اضافه کن به قالب اردک</code>",
-            "یا کوتاه‌تر: <code>/addduck سفید</code>",
-            "",
-            "2️⃣ برای قالب عمومی در دسته‌های دیگر روی استیکر Reply کن:",
-            "<code>/addtpl نام قالب | نام دسته</code>",
-            "",
-            "3️⃣ داخل خود مینی‌اپ هم دکمه <b>«👑 انتشار برای همه»</b> برای تو فعال شده تا هر قالب دقیق یا Diff را مستقیم منتشر کنی.",
-          ].join("\n"),
-          {
-            inline_keyboard: [
-              [{ text: `📋 لیست و حذف قالب‌های جهانی (${catalog.templates.length})`, callback_data: "adm:list" }],
-              [{ text: "🎨 باز کردن استودیو (حالت ادمین)", web_app: { url: launchUrl } }],
-            ],
-          },
-          fetchImpl
-        );
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const screen = buildAdminHomeScreen({
+          templateCount: catalog.templates.length,
+          hasGithubToken: Boolean(env.GITHUB_TOKEN),
+          launchUrl,
+          botVersion,
+        });
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
         return c.json({ ok: true, handled: "admin_panel" });
       }
 
-      if (senderIsAdmin && /^\/(tpls|templates)(\s|@|$)/i.test(text)) {
-        const { catalog } = await readGlobalCatalog(env, fetchImpl);
-        if (!catalog.templates.length) {
-          await sendMessage(env.BOT_TOKEN, chatId, "📋 هنوز هیچ قالب جهانی ثبت نشده است.", undefined, fetchImpl);
-          return c.json({ ok: true, handled: "admin_list_empty" });
-        }
-        const rows = catalog.templates.slice(0, 15).map((t) => [
-          { text: `🗑 حذف: ${t.name} (${t.group})`, callback_data: `adm:del:${t.id}`.slice(0, 64) },
-        ]);
-        await sendMessage(
-          env.BOT_TOKEN,
-          chatId,
-          `📋 <b>قالب‌های جهانی فعال (${catalog.templates.length})</b>\nبرای حذف هر مورد روی دکمه‌اش بزن:`,
-          { inline_keyboard: rows },
-          fetchImpl
-        );
-        return c.json({ ok: true, handled: "admin_list" });
+      if (/^\/(duck|tpls|templates)(\s|@|$)/i.test(text)) {
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const screen = buildDuckGalleryScreen({
+          allTemplates: catalog.templates,
+          cat: "all",
+          page: 0,
+          duckUrl,
+        });
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
+        return c.json({ ok: true, handled: "duck_gallery", count: catalog.templates.length });
       }
 
       if (senderIsAdmin && /^\/deltpl(?:@[A-Za-z0-9_]+)?\s+(.+)$/i.test(text)) {
@@ -479,8 +787,8 @@ export function createApp(options: CreateAppOptions = {}) {
             formatTemplateSummaryHtml(saved),
             {
               inline_keyboard: [
-                [{ text: "🎨 تست فوری در استودیو", web_app: { url: testUrl } }],
-                [{ text: `🗑 حذف «${saved.name}»`, callback_data: `adm:del:${saved.id}`.slice(0, 64) }],
+                [btnPrimary("🎨 تست فوری در استودیو", { web_app: { url: testUrl } })],
+                [btnDanger(`🗑 حذف «${saved.name}»`, { callback_data: `adm:del:${saved.id}`.slice(0, 64) })],
               ],
             },
             fetchImpl
@@ -500,31 +808,30 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const startDeepMatch = text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+pack_([A-Za-z][A-Za-z0-9_]{2,63})$/i);
-      if (/^\/(start|help)(\s|@|$)/i.test(text) && !startDeepMatch) {
-        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
-        const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
-        await sendMessage(
-          env.BOT_TOKEN,
-          chatId,
-          [
-            "✨ <b>به TGS Color Studio خوش اومدی!</b>",
-            "",
-            "هر <b>استیکر متحرک (.tgs)</b>، <b>فایل .tgs</b>، <b>ایموجی کاستوم متحرک</b> یا <b>لینک پک تلگرام</b> (<code>t.me/addstickers/...</code>) رو همین‌جا بفرست تا کل پک رو مستقیم توی استودیو باز کنم، رنگش کنی و با یک کلیک پک جدیدت رو بسازم.",
-          ].join("\n"),
-          {
-            inline_keyboard: [
-              [{ text: "🎨 باز کردن استودیو", web_app: { url: launchUrl } }],
-              [{ text: "🦆 تست سریع با پک اردک (UtyaDuck)", web_app: { url: duckUrl } }],
-            ],
-          },
-          fetchImpl
-        );
+      if (/^\/help(\s|@|$)/i.test(text)) {
+        const screen = buildHelpScreen(launchUrl);
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
+        return c.json({ ok: true, handled: "help" });
+      }
+
+      if (/^\/start(\s|@|$)/i.test(text) && !startDeepMatch) {
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const screen = buildHomeScreen({
+          launchUrl,
+          duckUrl,
+          templateCount: catalog.templates.length,
+          isAdmin: senderIsAdmin,
+        });
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
         return c.json({ ok: true, handled: "start" });
       }
 
       let detectedSetName: string | null = startDeepMatch ? startDeepMatch[1] : null;
       let singleFileId: string | null = null;
       let singleFileName = "sticker.tgs";
+      const hasDirectTgsMessage = Boolean(extractTgsFileFromMessage(msg));
 
       if (msg.sticker) {
         if (!msg.sticker.is_animated) {
@@ -532,8 +839,9 @@ export function createApp(options: CreateAppOptions = {}) {
             env.BOT_TOKEN,
             chatId,
             "این استیکر از نوع <b>متحرک وکتوری (.tgs)</b> نیست (تصویری یا ویدیویی است). لطفاً یک استیکر انیمیشنی تلگرام یا لینک پک متحرک بفرست.",
-            undefined,
-            fetchImpl
+            { inline_keyboard: [[btnPrimary("🎨 باز کردن استودیو", { web_app: { url: launchUrl } })]] },
+            fetchImpl,
+            { replyToMessageId: msg.message_id }
           );
           return c.json({ ok: true, handled: "non_animated_sticker" });
         }
@@ -567,12 +875,15 @@ export function createApp(options: CreateAppOptions = {}) {
           [
             `🎨 <b>فایل متحرک دریافت شد:</b> <code>${escapeHtml(singleFileName)}</code>`,
             "",
-            "دکمه پایین رو بزن تا همین استیکر مستقیم روی بوم استودیو باز بشه و رنگش رو عوض کنی:",
+            "می‌تونی همین‌جا با <b>یک لمس فوری</b> رنگش کنی یا روی بوم استودیو بازش کنی:",
           ].join("\n"),
-          {
-            inline_keyboard: [[{ text: "🎨 باز کردن این استیکر در استودیو", web_app: { url: fileUrl } }]],
-          },
-          fetchImpl
+          buildStickerActionKeyboard({
+            primaryLabel: "🎨 باز کردن این استیکر در استودیو",
+            primaryUrl: fileUrl,
+            hasInstantRecolor: true,
+          }),
+          fetchImpl,
+          { replyToMessageId: msg.message_id }
         );
         return c.json({ ok: true, handled: "single_tgs_file", file_id: singleFileId });
       }
@@ -599,13 +910,18 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (!detectedSetName) {
-        const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
-          "برای شروع یک <b>استیکر متحرک</b> یا <b>لینک پک</b> بفرست، یا مستقیم استودیو رو باز کن:",
+          "برای شروع یک <b>استیکر متحرک</b> یا <b>لینک پک</b> بفرست، یا از منوی زیر وارد شو:",
           {
-            inline_keyboard: [[{ text: "🎨 باز کردن TGS Color Studio", web_app: { url: launchUrl } }]],
+            inline_keyboard: [
+              [btnPrimary("🎨 باز کردن TGS Color Studio", { web_app: { url: launchUrl } })],
+              [
+                btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
+                btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" }),
+              ],
+            ],
           },
           fetchImpl
         );
@@ -635,13 +951,20 @@ export function createApp(options: CreateAppOptions = {}) {
           `📦 <b>${escapeHtml(pack.title)}</b>`,
           `تعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
           "",
-          "دکمه پایین رو بزن تا کل پک مستقیم توی استودیو باز بشه و رنگ‌آمیزی کنی:",
-          ...(senderIsAdmin ? ["", "👑 <i>ادمین: برای افزودن رنگ این استیکر برای همه، روی استیکر Reply کن و بنویس:</i> <code>/addduck سفید</code>"] : []),
+          hasDirectTgsMessage
+            ? "می‌تونی همین استیکر را <b>فوری داخل چت</b> رنگ کنی یا کل پک را یکجا در استودیو بسازی:"
+            : "دکمه پایین را بزن تا کل پک مستقیم در استودیو باز شود و رنگ‌آمیزی کنی:",
+          ...(senderIsAdmin
+            ? ["", "👑 <i>ادمین: برای افزودن رنگ این استیکر به قالب‌های جهانی روی استیکر Reply کن:</i> <code>/addduck سفید</code>"]
+            : []),
         ].join("\n"),
-        {
-          inline_keyboard: [[{ text: `🎨 رنگ‌آمیزی این پک (${animatedCount})`, web_app: { url: packUrl } }]],
-        },
-        fetchImpl
+        buildStickerActionKeyboard({
+          primaryLabel: `🎨 رنگ‌آمیزی کل پک (${animatedCount})`,
+          primaryUrl: packUrl,
+          hasInstantRecolor: hasDirectTgsMessage,
+        }),
+        fetchImpl,
+        hasDirectTgsMessage ? { replyToMessageId: msg.message_id } : undefined
       );
       return c.json({ ok: true, handled: "pack", set_name: pack.name, animated_count: animatedCount });
     } catch (err) {

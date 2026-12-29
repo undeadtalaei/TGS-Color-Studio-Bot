@@ -142,3 +142,25 @@ export interface GlobalTemplatesCatalog {
   updatedAt: number;
   templates: GlobalTemplate[];
 }
+
+/** Telegram Bot API colored glass inline button styles. Omit for transparent/neutral glass. */
+export type TelegramButtonStyle = "primary" | "success" | "danger";
+
+export interface TelegramInlineKeyboardButton {
+  text: string;
+  url?: string;
+  callback_data?: string;
+  web_app?: { url: string };
+  switch_inline_query?: string;
+  switch_inline_query_current_chat?: string;
+  style?: TelegramButtonStyle;
+}
+
+export interface TelegramInlineKeyboardMarkup {
+  inline_keyboard: TelegramInlineKeyboardButton[][];
+}
+
+export interface TelegramBotCommand {
+  command: string;
+  description: string;
+}

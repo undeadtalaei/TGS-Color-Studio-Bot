@@ -622,3 +622,183 @@ describe("GET /api/me/avatar profile photo proxy", () => {
     expect(res.status).toBe(204);
   });
 });
+
+describe("Bot UX v2.0.0 — Colored Glass Buttons, Single-Message Navigation & Instant In-Chat Recolor", () => {
+  it("renders semantic colored glass buttons on /start and edits message in-place on nav:ducks", async () => {
+    const sentCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com")) {
+        const catalog = {
+          version: 1,
+          updatedAt: 1,
+          templates: [
+            {
+              id: "cpt_global_duck_v10_obsidian_gold",
+              name: "اردک آبسیدین طلایی",
+              shortLabel: "آبسیدین طلایی",
+              group: "🦆 اردک (Utya Duck)",
+              description: "آبسیدین طلایی",
+              mode: "exact",
+              defaultTolerance: 3,
+              previewType: "utya_duck",
+              mappings: [{ id: "m1", source: "#FFD527", target: "#171412", tolerance: 3, enabled: true }],
+              palette: [],
+              isGlobal: true,
+              createdAt: 1,
+            },
+          ],
+        };
+        const b64 = Buffer.from(JSON.stringify(catalog), "utf8").toString("base64");
+        return new Response(JSON.stringify({ sha: "abc", content: b64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const method = url.split("/").pop() || "";
+      const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      sentCalls.push({ method, body });
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const startRes = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 901,
+          message: { message_id: 11, chat: { id: 777, type: "private" }, from: { id: 777, first_name: "Ali" }, text: "/start" },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(startRes.status).toBe(200);
+    const sendCall = sentCalls.find((c) => c.method === "sendMessage");
+    expect(sendCall).toBeTruthy();
+    const kb = (sendCall!.body.reply_markup as { inline_keyboard: Array<Array<Record<string, unknown>>> }).inline_keyboard;
+    expect(kb[0][0].style).toBe("primary");
+    expect(kb[1][0].style).toBe("success");
+    expect(kb[2][0].style).toBeUndefined();
+
+    const cbRes = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 902,
+          callback_query: {
+            id: "cb_gal",
+            from: { id: 777, first_name: "Ali" },
+            message: { message_id: 12, chat: { id: 777, type: "private" } },
+            data: "nav:ducks:all:0",
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(cbRes.status).toBe(200);
+    expect(sentCalls.some((c) => c.method === "editMessageText")).toBe(true);
+  });
+
+  it("instantly recolors a replied animated .tgs sticker in-chat and sends it back via sendSticker", async () => {
+    const sampleLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          ty: 4,
+          nm: "DuckBody",
+          shapes: [{ ty: "fl", c: { a: 0, k: [1, 0.8353, 0.1529, 1] } }],
+        },
+      ],
+    };
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(sampleLottie)));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let stickerSent = false;
+    let sentAction = "";
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "stk_1", file_path: "stickers/duck.tgs" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/file/bot") && url.includes("stickers/duck.tgs")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendChatAction")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { action?: string };
+        sentAction = body.action || "";
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.includes("/sendSticker")) {
+        stickerSent = true;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+      }
+      if (url.includes("api.github.com")) {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const res = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 903,
+          callback_query: {
+            id: "cb_rc",
+            from: { id: 777, first_name: "Ali" },
+            message: {
+              message_id: 21,
+              chat: { id: 777, type: "private" },
+              reply_to_message: {
+                message_id: 20,
+                chat: { id: 777, type: "private" },
+                sticker: {
+                  file_id: "stk_1",
+                  file_unique_id: "u1",
+                  type: "regular",
+                  width: 512,
+                  height: 512,
+                  is_animated: true,
+                  is_video: false,
+                  emoji: "🦆",
+                  set_name: "UtyaDuck",
+                },
+              },
+            },
+            data: "rc:obsidian",
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ok: boolean; handled: string; preset: string };
+    expect(json.ok).toBe(true);
+    expect(json.handled).toBe("instant_recolor");
+    expect(json.preset).toBe("obsidian");
+    expect(sentAction).toBe("choose_sticker");
+    expect(stickerSent).toBe(true);
+  });
+});

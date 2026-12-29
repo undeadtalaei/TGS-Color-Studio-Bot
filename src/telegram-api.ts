@@ -1,4 +1,4 @@
-import type { TelegramSticker, TelegramStickerSet } from "./types.js";
+import type { TelegramBotCommand, TelegramInlineKeyboardMarkup, TelegramSticker, TelegramStickerSet } from "./types.js";
 
 const TG_API_BASE = "https://api.telegram.org";
 const botUsernameCache = new Map<string, string>();
@@ -140,8 +140,9 @@ export async function sendMessage(
   botToken: string,
   chatId: number,
   text: string,
-  replyMarkup?: Record<string, unknown>,
-  fetchImpl: FetchLike = fetch
+  replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>,
+  fetchImpl: FetchLike = fetch,
+  options?: { replyToMessageId?: number }
 ): Promise<void> {
   const body: Record<string, unknown> = {
     chat_id: chatId,
@@ -150,7 +151,93 @@ export async function sendMessage(
     disable_web_page_preview: true,
   };
   if (replyMarkup) body.reply_markup = replyMarkup;
+  if (options?.replyToMessageId) {
+    body.reply_parameters = { message_id: options.replyToMessageId, allow_sending_without_reply: true };
+  }
   await callTelegramApi(botToken, "sendMessage", body, fetchImpl);
+}
+
+export async function editMessageText(
+  botToken: string,
+  params: {
+    chatId: number;
+    messageId: number;
+    text: string;
+    replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>;
+  },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const body: Record<string, unknown> = {
+    chat_id: params.chatId,
+    message_id: params.messageId,
+    text: params.text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+  if (params.replyMarkup) body.reply_markup = params.replyMarkup;
+  try {
+    await callTelegramApi(botToken, "editMessageText", body, fetchImpl);
+    return true;
+  } catch (err) {
+    // Ignore harmless Telegram "message is not modified" error on repeated clicks
+    if (err instanceof TelegramApiError && /message is not modified/i.test(err.message)) {
+      return true;
+    }
+    throw err;
+  }
+}
+
+export async function sendChatAction(
+  botToken: string,
+  chatId: number,
+  action: "typing" | "choose_sticker" | "upload_document",
+  fetchImpl: FetchLike = fetch
+): Promise<void> {
+  try {
+    await callTelegramApi(botToken, "sendChatAction", { chat_id: chatId, action }, fetchImpl);
+  } catch {
+    // Non-fatal visual status hint
+  }
+}
+
+export async function sendSticker(
+  botToken: string,
+  params: {
+    chatId: number;
+    bytes: Uint8Array;
+    emoji?: string;
+    replyToMessageId?: number;
+    replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>;
+  },
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const fd = new FormData();
+  fd.append("chat_id", String(params.chatId));
+  const blob = new Blob([params.bytes as BlobPart], { type: "application/x-tgsticker" });
+  fd.append("sticker", blob, "recolored.tgs");
+  if (params.emoji) fd.append("emoji", sanitizeEmoji(params.emoji));
+  if (params.replyToMessageId) {
+    fd.append(
+      "reply_parameters",
+      JSON.stringify({ message_id: params.replyToMessageId, allow_sending_without_reply: true })
+    );
+  }
+  if (params.replyMarkup) {
+    fd.append("reply_markup", JSON.stringify(params.replyMarkup));
+  }
+  await callTelegramApi(botToken, "sendSticker", fd, fetchImpl);
+  return true;
+}
+
+export async function setMyCommands(
+  botToken: string,
+  commands: TelegramBotCommand[],
+  scope?: Record<string, unknown>,
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  const body: Record<string, unknown> = { commands };
+  if (scope) body.scope = scope;
+  return callTelegramApi<boolean>(botToken, "setMyCommands", body, fetchImpl);
 }
 
 export interface UploadStickerItem {

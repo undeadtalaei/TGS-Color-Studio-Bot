@@ -515,3 +515,237 @@ export function parseAdminTemplateIntent(rawText: string): AdminChatIntent | nul
 
   return null;
 }
+
+/** Compress a Lottie JSON object back into a Telegram .tgs gzip Uint8Array. */
+export async function compressLottieToTgs(lottie: Record<string, unknown>): Promise<Uint8Array> {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(lottie));
+  if (typeof CompressionStream === "undefined") {
+    throw new Error("CompressionStream is unavailable in this runtime");
+  }
+  const cs = new CompressionStream("gzip");
+  const writer = cs.writable.getWriter();
+  await writer.write(jsonBytes as BufferSource);
+  await writer.close();
+  const ab = await new Response(cs.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+function hexToLottieChannel(hex: string, as255: boolean): [number, number, number] {
+  const { r, g, b } = hexToRgb(hex);
+  if (as255) return [r, g, b];
+  return [
+    Number((r / 255).toFixed(4)),
+    Number((g / 255).toFixed(4)),
+    Number((b / 255).toFixed(4)),
+  ];
+}
+
+function lottieChannelToRgb(arr: unknown[]): { r: number; g: number; b: number; is255: boolean } | null {
+  if (arr.length < 3) return null;
+  const r0 = Number(arr[0]);
+  const g0 = Number(arr[1]);
+  const b0 = Number(arr[2]);
+  if (!Number.isFinite(r0) || !Number.isFinite(g0) || !Number.isFinite(b0)) return null;
+  const is255 = r0 > 1.01 || g0 > 1.01 || b0 > 1.01;
+  const scale = is255 ? 1 : 255;
+  return {
+    r: Math.max(0, Math.min(255, Math.round(r0 * scale))),
+    g: Math.max(0, Math.min(255, Math.round(g0 * scale))),
+    b: Math.max(0, Math.min(255, Math.round(b0 * scale))),
+    is255,
+  };
+}
+
+function rgbDist(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): number {
+  const dr = a.r - b.r;
+  const dg = a.g - b.g;
+  const db = a.b - b.b;
+  // Weighted perceptual RGB distance (fast, zero-dependency, accurate for exact template matching)
+  const rMean = (a.r + b.r) * 0.5;
+  return Math.sqrt((((512 + rMean) * dr * dr) >> 8) + 4 * dg * dg + (((767 - rMean) * db * db) >> 8));
+}
+
+function walkAndMutateLottieColors(
+  lottie: Record<string, unknown>,
+  mapper: (hex: string) => string | null
+): number {
+  let mutated = 0;
+
+  const mutateColorArr = (arr: unknown[]): void => {
+    const info = lottieChannelToRgb(arr);
+    if (!info) return;
+    const origHex = rgbToHex(info.r, info.g, info.b);
+    const nextHex = mapper(origHex);
+    if (!nextHex || nextHex === origHex) return;
+    const [nr, ng, nb] = hexToLottieChannel(nextHex, info.is255);
+    arr[0] = nr;
+    arr[1] = ng;
+    arr[2] = nb;
+    mutated++;
+  };
+
+  const mutateColorProp = (prop: unknown): void => {
+    if (!prop || typeof prop !== "object") return;
+    const k = (prop as Record<string, unknown>).k;
+    if (!Array.isArray(k) || k.length === 0) return;
+    if (typeof k[0] === "number") {
+      mutateColorArr(k);
+    } else if (typeof k[0] === "object" && k[0] !== null) {
+      for (const kf of k as Record<string, unknown>[]) {
+        if (Array.isArray(kf?.s)) mutateColorArr(kf.s);
+        if (Array.isArray(kf?.e)) mutateColorArr(kf.e);
+      }
+    }
+  };
+
+  const mutateGradient = (g: unknown): void => {
+    if (!g || typeof g !== "object") return;
+    const gObj = g as Record<string, unknown>;
+    const pCount = Number(gObj.p || 0);
+    const kObj = gObj.k as Record<string, unknown> | undefined;
+    if (!kObj || pCount <= 0) return;
+    const mutateStopList = (arr: unknown[]): void => {
+      const safe = Math.min(pCount, Math.floor(arr.length / 4));
+      for (let s = 0; s < safe; s++) {
+        const idx = s * 4;
+        const info = lottieChannelToRgb([arr[idx + 1], arr[idx + 2], arr[idx + 3]]);
+        if (!info) continue;
+        const origHex = rgbToHex(info.r, info.g, info.b);
+        const nextHex = mapper(origHex);
+        if (!nextHex || nextHex === origHex) continue;
+        const [nr, ng, nb] = hexToLottieChannel(nextHex, info.is255);
+        arr[idx + 1] = nr;
+        arr[idx + 2] = ng;
+        arr[idx + 3] = nb;
+        mutated++;
+      }
+    };
+    const k = kObj.k;
+    if (Array.isArray(k) && k.length > 0) {
+      if (typeof k[0] === "number") mutateStopList(k);
+      else if (typeof k[0] === "object" && k[0] !== null) {
+        for (const kf of k as Record<string, unknown>[]) {
+          if (Array.isArray(kf?.s)) mutateStopList(kf.s);
+          if (Array.isArray(kf?.e)) mutateStopList(kf.e);
+        }
+      }
+    }
+  };
+
+  const walkShapes = (items: unknown): void => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const sh = item as Record<string, unknown>;
+      if (sh.ty === "gr" && Array.isArray(sh.it)) walkShapes(sh.it);
+      else if ((sh.ty === "fl" || sh.ty === "st") && sh.c) mutateColorProp(sh.c);
+      else if ((sh.ty === "gf" || sh.ty === "gs") && sh.g) mutateGradient(sh.g);
+    }
+  };
+
+  const walkLayers = (layers: unknown): void => {
+    if (!Array.isArray(layers)) return;
+    for (const layer of layers) {
+      if (!layer || typeof layer !== "object") continue;
+      const ly = layer as Record<string, unknown>;
+      if (Array.isArray(ly.shapes)) walkShapes(ly.shapes);
+    }
+  };
+
+  walkLayers(lottie.layers);
+  if (Array.isArray(lottie.assets)) {
+    for (const asset of lottie.assets as Record<string, unknown>[]) {
+      if (asset && Array.isArray(asset.layers)) walkLayers(asset.layers);
+    }
+  }
+  return mutated;
+}
+
+/**
+ * Recolors a Lottie document using a GlobalTemplate (exact mappings or luminance-sorted palette).
+ * Returns a deep-cloned recolored Lottie plus the number of mutated color nodes.
+ */
+export function recolorLottieWithTemplate(
+  originalLottie: Record<string, unknown>,
+  template: GlobalTemplate
+): { lottie: Record<string, unknown>; mutations: number } {
+  const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
+  const enabledRules = (template.mappings || [])
+    .filter((m) => m.enabled !== false && isValidHex(m.source) && isValidHex(m.target))
+    .map((m) => ({
+      srcRgb: hexToRgb(m.source),
+      target: normalizeHex(m.target),
+      // Convert Delta-E tolerance (~3-12) to perceptual RGB threshold
+      maxDist: Math.max(18, Math.min(120, Number(m.tolerance || 3) * 8.5)),
+    }));
+
+  if (template.mode === "exact" && enabledRules.length > 0) {
+    const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+      const rgb = hexToRgb(origHex);
+      let bestTarget: string | null = null;
+      let bestD = Infinity;
+      for (const r of enabledRules) {
+        const d = rgbDist(rgb, r.srcRgb);
+        if (d <= r.maxDist && d < bestD) {
+          bestD = d;
+          bestTarget = r.target;
+        }
+      }
+      return bestTarget;
+    });
+    if (mutations > 0) return { lottie: cloned, mutations };
+  }
+
+  // Fallback / palette mode: luminance-sorted remap (preserves pure black/white eyes & outlines)
+  const targetPalette = (
+    template.palette && template.palette.length > 0
+      ? template.palette
+      : enabledRules.map((r) => r.target)
+  )
+    .filter((h) => isValidHex(h))
+    .map((h) => normalizeHex(h));
+
+  if (targetPalette.length === 0) return { lottie: cloned, mutations: 0 };
+
+  const lum = (hex: string): number => {
+    const { r, g, b } = hexToRgb(hex);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const sortedTargets = [...targetPalette].sort((a, b) => lum(a) - lum(b));
+  const stats = extractLottieColorStats(cloned);
+  const chromaticHexes = stats
+    .filter((s) => {
+      const { r, g, b } = hexToRgb(s.hex);
+      const { s: sat, l } = rgbToHsl(r, g, b);
+      // Keep pure black eyes/lines and near-pure white sclera untouched
+      return !(sat < 10 && (l < 14 || l > 95));
+    })
+    .map((s) => s.hex)
+    .sort((a, b) => lum(a) - lum(b));
+
+  const lookup = new Map<string, string>();
+  chromaticHexes.forEach((srcHex, idx) => {
+    const pos = chromaticHexes.length <= 1 ? 0.5 : idx / (chromaticHexes.length - 1);
+    const tIdx = Math.min(sortedTargets.length - 1, Math.round(pos * (sortedTargets.length - 1)));
+    lookup.set(srcHex, sortedTargets[tIdx]);
+  });
+
+  const mutations = walkAndMutateLottieColors(cloned, (origHex) => lookup.get(origHex) || null);
+  return { lottie: cloned, mutations };
+}
+
+/** Shifts all chromatic colors in a Lottie by a vibrant random hue offset while protecting eyes/outlines. */
+export function recolorLottieRandom(
+  originalLottie: Record<string, unknown>,
+  hueShift?: number
+): { lottie: Record<string, unknown>; mutations: number; hueShift: number } {
+  const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
+  const shift = typeof hueShift === "number" ? hueShift : 35 + Math.floor(Math.random() * 290);
+  const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+    const { r, g, b } = hexToRgb(origHex);
+    const { h, s, l } = rgbToHsl(r, g, b);
+    if (s < 10 && (l < 14 || l > 95)) return null;
+    return hslToHex((h + shift) % 360, Math.min(100, Math.max(s, 36)), l);
+  });
+  return { lottie: cloned, mutations, hueShift: shift };
+}

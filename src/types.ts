@@ -11,6 +11,8 @@ export interface AppEnv {
   GITHUB_TOKEN?: string;
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_VISION_MODEL?: string;
 }
 
 export interface TelegramUser {
@@ -42,6 +44,8 @@ export interface TelegramSticker {
   emoji?: string;
   set_name?: string;
   custom_emoji_id?: string;
+  thumbnail?: { file_id: string; file_unique_id: string; width: number; height: number; file_size?: number };
+  thumb?: { file_id: string; file_unique_id: string; width: number; height: number; file_size?: number };
 }
 
 export interface TelegramStickerSet {
@@ -236,6 +240,8 @@ export interface PackProfile {
   fingerprint: string[];
   preserveProps: boolean;
   accentLabel?: string;
+  visionAnalyzed?: boolean;
+  visionSummary?: string;
   sampleFileId?: string;
   learnedBy?: string;
   updatedAt: number;

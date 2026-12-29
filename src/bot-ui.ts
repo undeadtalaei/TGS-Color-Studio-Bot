@@ -838,10 +838,14 @@ export const ANATOMY_ROLE_META: Record<AnatomyRole, { emoji: string; label: stri
   protected: { emoji: "🔒", label: "ثابت" },
 };
 
-export function buildPackLearnEditorScreen(profile: PackProfile): {
+export function buildPackLearnEditorScreen(
+  profile: PackProfile,
+  opts?: { manualMode?: boolean; hasVisionKey?: boolean; visionNote?: string }
+): {
   text: string;
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
+  const manualMode = Boolean(opts?.manualMode);
   const counts: Record<AnatomyRole, number> = {
     body: 0,
     stroke: 0,
@@ -852,61 +856,92 @@ export function buildPackLearnEditorScreen(profile: PackProfile): {
   };
   for (const p of profile.parts) counts[p.role] = (counts[p.role] || 0) + 1;
 
+  const badge = profile.visionAnalyzed
+    ? "👁 <b>تحلیل خودکار بینایی (AI Vision ✓)</b>"
+    : "🧠 <b>تحلیل آناتومی پک</b>";
+
   const lines = [
-    `🧠 <b>آزمایشگاه تحلیل آناتومی پک: ${escapeHtml(profile.title)}</b>`,
-    `📦 شناسه: <code>${escapeHtml(profile.setName)}</code> • نمونه‌برداری از <b>${profile.sampleCount}</b> استیکر`,
-    `🟢 بدنه: ${counts.body} · 🔵 دورخط: ${counts.stroke} · 🌑 سایه: ${counts.shadow} · 🟡 هایلایت: ${counts.highlight} · 🟠 اکسنت: ${counts.accent} · 🔒 ثابت: ${counts.protected}`,
-    "",
-    "<b>رنگ‌های پرتکرار شناسایی‌شده (برای تغییر نقش روی دکمه‌اش بزن):</b>",
+    `${badge} — ${escapeHtml(profile.icon || "✨")} <b>${escapeHtml(profile.title)}</b>`,
+    `📦 پک: <code>${escapeHtml(profile.setName)}</code> • نمونه: <b>${profile.sampleCount}</b> استیکر`,
   ];
 
-  profile.parts.slice(0, 10).forEach((p, idx) => {
-    const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
-    const covPct = Math.round((p.coverage || 0) * 100);
-    const kind = p.strokeCount > p.fillCount ? "Stroke" : "Fill";
-    lines.push(`${idx + 1}. ${meta.emoji} <code>${escapeHtml(p.hex)}</code> ➔ <b>${meta.label}</b> <i>(${kind} • تکرار ${covPct}%)</i>`);
-  });
+  if (profile.visionSummary) {
+    lines.push("", `💬 <i>${escapeHtml(profile.visionSummary)}</i>`);
+  }
+  if (opts?.visionNote) {
+    lines.push("", `ℹ️ <i>${escapeHtml(opts.visionNote)}</i>`);
+  }
 
   lines.push(
     "",
-    "<i>روی هر رنگ بزن تا نقشش عوض شود، بعد با دکمه‌های «🧪 تست» نتیجه واقعی را همین‌جا ببین و اگر تمیز و طبیعی بود «💾 ذخیره» را بزن:</i>"
+    `🟢 بدنه: ${counts.body} · 🔵 دورخط: ${counts.stroke} · 🌑 سایه: ${counts.shadow} · 🟡 هایلایت: ${counts.highlight} · 🟠 ${escapeHtml(profile.accentLabel || "اکسنت")}: ${counts.accent} · 🔒 ثابت: ${counts.protected}`,
+    ""
   );
 
-  const rows: TelegramInlineKeyboardButton[][] = [];
-  const shown = profile.parts.slice(0, 10);
-  for (let i = 0; i < shown.length; i += 2) {
-    const pair = shown.slice(i, i + 2);
-    rows.push(
-      pair.map((p, offset) => {
-        const idx = i + offset;
-        const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
-        return btnGlass(`${idx + 1}. ${meta.emoji} ${p.hex} (${meta.label})`, {
-          callback_data: `lrn:cyc:${idx}`,
-        });
-      })
+  profile.parts.slice(0, 10).forEach((p, idx) => {
+    const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
+    const partName = p.label ? `${meta.label} (${escapeHtml(p.label)})` : meta.label;
+    lines.push(`${idx + 1}. ${meta.emoji} <b>${partName}</b> — <code>${escapeHtml(p.hex)}</code>`);
+  });
+
+  if (!manualMode) {
+    lines.push(
+      "",
+      "<i>اگر خروجی تست طبیعی و تمیز است، فقط دکمه آبی زیر را بزن تا ۱۲ قالب تخصصی همین پک خودکار ساخته و منتشر شود:</i>"
+    );
+  } else {
+    lines.push(
+      "",
+      "<i>حالت ویرایش دستی باز است — روی هر رنگ بزن تا نقشش عوض شود:</i>"
     );
   }
 
-  // Live visual test row
-  rows.push([
-    btnGlass("🧪 تست آبسیدین", { callback_data: "lrn:test:obsidian" }),
-    btnGlass("🧪 تست لایم", { callback_data: "lrn:test:lime" }),
-    btnGlass("🧪 تست کروم", { callback_data: "lrn:test:chrome" }),
-  ]);
+  const rows: TelegramInlineKeyboardButton[][] = [];
 
-  // Preserve props toggle + Save button + 1-click Specialized Pack Templates Generator
-  rows.push([
-    btnGlass(profile.preserveProps ? "🛡 حفظ اشیا فرعی: روشن" : "🛡 حفظ اشیا فرعی: خاموش", {
-      callback_data: "lrn:props",
-    }),
-    btnSuccess("💾 ذخیره آناتومی", { callback_data: "lrn:save" }),
-  ]);
-  rows.push([
-    btnPrimary("✨ ذخیره + ساخت ۱۲ قالب تخصصی همین پک", { callback_data: "lrn:gen" }),
-  ]);
+  if (!manualMode) {
+    rows.push([
+      btnPrimary("✨ عالیه — ذخیره + ساخت ۱۲ قالب تخصصی", { callback_data: "lrn:gen" }),
+    ]);
+    rows.push([
+      btnSuccess("🧪 تست قرمز • آبی", { callback_data: "lrn:test:red_blue" }),
+      btnGlass("🧪 تست آبسیدین", { callback_data: "lrn:test:obsidian" }),
+      btnGlass("🧪 تست کروم", { callback_data: "lrn:test:chrome" }),
+    ]);
+    rows.push([
+      btnGlass(profile.visionAnalyzed ? "👁 تحلیل مجدد با AI" : "👁 تحلیل هوشمند با AI", {
+        callback_data: "lrn:vision",
+      }),
+      btnGlass("🛠 اصلاح دستی رنگ‌ها", { callback_data: "lrn:manual" }),
+    ]);
+  } else {
+    const shown = profile.parts.slice(0, 10);
+    for (let i = 0; i < shown.length; i += 2) {
+      const pair = shown.slice(i, i + 2);
+      rows.push(
+        pair.map((p, offset) => {
+          const idx = i + offset;
+          const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
+          return btnGlass(`${idx + 1}. ${meta.emoji} ${p.label || meta.label}`, {
+            callback_data: `lrn:cyc:${idx}`,
+          });
+        })
+      );
+    }
+    rows.push([
+      btnGlass("🧪 تست قرمز • آبی", { callback_data: "lrn:test:red_blue" }),
+      btnGlass(profile.preserveProps ? "🛡 حفظ اشیا: روشن" : "🛡 حفظ اشیا: خاموش", {
+        callback_data: "lrn:props",
+      }),
+    ]);
+    rows.push([
+      btnPrimary("✨ ذخیره + ساخت ۱۲ قالب تخصصی", { callback_data: "lrn:gen" }),
+      btnSuccess("💾 فقط ذخیره", { callback_data: "lrn:save" }),
+    ]);
+    rows.push([btnGlass("↩️ نمای ساده", { callback_data: "lrn:manual" })]);
+  }
 
   rows.push([
-    btnGlass("🧠 لیست پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
+    btnGlass("🧠 پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
     btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" }),
   ]);
 

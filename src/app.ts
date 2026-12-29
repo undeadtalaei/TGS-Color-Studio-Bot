@@ -12,6 +12,7 @@ import {
   decompressTgsToLottie,
   findBestTemplateMatch,
   generateSpecializedTemplatesForPack,
+  PACK_SPECIALIZED_RECIPES,
   isValidHex,
   normalizeHex,
   parseAdminTemplateIntent,
@@ -59,6 +60,7 @@ import {
 } from "./global-store.js";
 import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
+import { analyzePackWithVision, bytesToBase64, guessImageMimeType, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,
   answerCallbackQuery,
@@ -125,6 +127,8 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     GITHUB_TOKEN: bindings.GITHUB_TOKEN || procEnv.GITHUB_TOKEN || "",
     GITHUB_REPO: bindings.GITHUB_REPO || procEnv.GITHUB_REPO || "undeadtalaei/TGS-Color-Studio",
     GITHUB_BRANCH: bindings.GITHUB_BRANCH || procEnv.GITHUB_BRANCH || "main",
+    GEMINI_API_KEY: bindings.GEMINI_API_KEY || procEnv.GEMINI_API_KEY || "",
+    GEMINI_VISION_MODEL: bindings.GEMINI_VISION_MODEL || procEnv.GEMINI_VISION_MODEL || "",
   };
 }
 
@@ -155,7 +159,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.15.0");
+  url.searchParams.set("v", "4.16.0");
   return url.toString();
 }
 
@@ -232,7 +236,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const msgLockMs = options.msgLockMs ?? 2500;
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
-  const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; updatedAt: number }>();
+  const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; thumbImages: VisionImageInput[]; manualMode: boolean; visionNote?: string; updatedAt: number }>();
   const userGroupCooldowns = new Map<string, number>();
   const msgActionLocks = new Map<string, number>();
   const groupAdminCache = new Map<string, { ok: boolean; until: number }>();
@@ -302,7 +306,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.4.0",
+      version: "2.5.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -404,7 +408,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.4.0";
+    const botVersion = "2.5.0";
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -547,18 +551,43 @@ export function createApp(options: CreateAppOptions = {}) {
     };
 
 
-    /** Samples up to 6 diverse animated stickers from a Telegram pack (or a single fileId) and builds a PackProfile draft. */
+    /** Samples up to 6 diverse animated stickers + up to 3 visual thumbnails, and runs Gemini Vision auto-anatomy when configured. */
     const analyzePackForAdmin = async (params: {
       setName?: string;
       singleFileId?: string;
       singleFileName?: string;
+      singleThumbFileId?: string;
       learnedBy: string;
-    }): Promise<{ profile: PackProfile; sampleLottie: Record<string, unknown> }> => {
+    }): Promise<{
+      profile: PackProfile;
+      sampleLottie: Record<string, unknown>;
+      thumbImages: VisionImageInput[];
+      visionNote?: string;
+    }> => {
       const lotties: Array<Record<string, unknown>> = [];
+      const thumbImages: VisionImageInput[] = [];
       let packTitle = params.setName || params.singleFileName || "Sticker Pack";
       let setNameFinal = params.setName || "custom_pack";
       let icon = "✨";
       let sampleFileId = params.singleFileId;
+
+      const tryFetchThumb = async (thumbId?: string): Promise<void> => {
+        if (!thumbId || thumbImages.length >= 3) return;
+        try {
+          const tm = await getFileMeta(env.BOT_TOKEN, thumbId, fetchImpl);
+          if (!tm.file_path) return;
+          const tr = await fetchTelegramFileStream(env.BOT_TOKEN, tm.file_path, fetchImpl);
+          if (!tr.ok) return;
+          const tBytes = new Uint8Array(await tr.arrayBuffer());
+          if (tBytes.byteLength < 32 || tBytes.byteLength > 1024 * 1024) return;
+          thumbImages.push({
+            mimeType: guessImageMimeType(tm.file_path, tr.headers.get("content-type")),
+            base64: bytesToBase64(tBytes),
+          });
+        } catch {
+          // Non-fatal: continue without this thumbnail
+        }
+      };
 
       if (params.setName) {
         const pack = await getStickerSet(env.BOT_TOKEN, params.setName, fetchImpl);
@@ -571,7 +600,6 @@ export function createApp(options: CreateAppOptions = {}) {
         icon = animated[0].emoji || "✨";
         sampleFileId = animated[0].file_id;
 
-        // Pick up to 6 evenly spaced stickers across the pack for true cross-sticker anatomy detection
         const maxSamples = Math.min(6, animated.length);
         const indices = new Set<number>();
         for (let i = 0; i < maxSamples; i++) {
@@ -588,8 +616,12 @@ export function createApp(options: CreateAppOptions = {}) {
             const bytes = new Uint8Array(await res.arrayBuffer());
             const lot = await decompressTgsToLottie(bytes);
             lotties.push(lot);
+            const thumbId = st.thumbnail?.file_id || st.thumb?.file_id;
+            if (thumbId && thumbImages.length < 3) {
+              await tryFetchThumb(thumbId);
+            }
           } catch {
-            // Skip unreadable individual sticker and keep sampling others
+            // Skip unreadable individual sticker
           }
         }
       } else if (params.singleFileId) {
@@ -599,13 +631,14 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!res.ok) throw new Error(`خطای دانلود فایل (${res.status})`);
         const bytes = new Uint8Array(await res.arrayBuffer());
         lotties.push(await decompressTgsToLottie(bytes));
+        if (params.singleThumbFileId) await tryFetchThumb(params.singleThumbFileId);
       }
 
       if (lotties.length === 0) {
         throw new Error("هیچ فایل .tgs قابل تحلیلی از این پک دریافت نشد");
       }
 
-      const analyzed = analyzePackAnatomy(lotties, {
+      let analyzed = analyzePackAnatomy(lotties, {
         setName: setNameFinal,
         title: packTitle,
         icon,
@@ -613,9 +646,27 @@ export function createApp(options: CreateAppOptions = {}) {
         learnedBy: params.learnedBy,
       });
 
-      // Preserve any previously hand-tuned roles if admin is re-editing an already learned pack
+      let visionNote: string | undefined;
+      if (env.GEMINI_API_KEY && thumbImages.length > 0) {
+        const vRes = await analyzePackWithVision({
+          env,
+          profile: analyzed,
+          images: thumbImages,
+          isIsolatedColorMap: false,
+          fetchImpl,
+        });
+        if (vRes.ok) {
+          analyzed = vRes.profile;
+        } else {
+          visionNote = `تحلیل بینایی موقتاً در دسترس نبود (${vRes.error || vRes.reason}) — از تحلیل هوشمند خودکار استفاده شد.`;
+        }
+      } else if (!env.GEMINI_API_KEY) {
+        visionNote = "برای فعال شدن بینایی خودکار AI (دیدن تصویر واقعی استیکر)، کلید GEMINI_API_KEY را در Vercel ثبت کن.";
+      }
+
+      // Preserve hand-tuned roles if re-opening an existing pack that wasn't just freshly vision-classified
       const existing = await packStore.findProfile(env, { setName: setNameFinal }, fetchImpl).catch(() => null);
-      if (existing) {
+      if (existing && !analyzed.visionAnalyzed) {
         const oldRoleByHex = new Map(existing.parts.map((p) => [p.hex.toUpperCase(), p.role]));
         analyzed.parts = analyzed.parts.map((p) => ({
           ...p,
@@ -624,7 +675,7 @@ export function createApp(options: CreateAppOptions = {}) {
         analyzed.preserveProps = existing.preserveProps;
       }
 
-      return { profile: analyzed, sampleLottie: lotties[0] };
+      return { profile: analyzed, sampleLottie: lotties[0], thumbImages, visionNote };
     };
 
     // ---- 1. Group Membership Welcome Card (my_chat_member) ----
@@ -1092,10 +1143,15 @@ export function createApp(options: CreateAppOptions = {}) {
             );
             await sendChatAction(env.BOT_TOKEN, chatIdCb, "typing", fetchImpl, threadIdCb);
             const learnedBy = cq.from?.username ? `@${cq.from.username}` : String(fromId);
-            const { profile, sampleLottie } = await analyzePackForAdmin({ setName, learnedBy });
+            const { profile, sampleLottie, thumbImages, visionNote } = await analyzePackForAdmin({ setName, learnedBy });
             if (learnDrafts.size > 60) learnDrafts.clear();
-            learnDrafts.set(String(chatIdCb), { profile, sampleLottie, updatedAt: Date.now() });
-            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(profile), threadIdCb);
+            learnDrafts.set(String(chatIdCb), { profile, sampleLottie, thumbImages, manualMode: false, visionNote, updatedAt: Date.now() });
+            await sendOrEdit(
+              chatIdCb,
+              msgIdCb,
+              buildPackLearnEditorScreen(profile, { manualMode: false, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote }),
+              threadIdCb
+            );
             return c.json({ ok: true, handled: "learn_editor_opened", set_name: profile.setName, parts: profile.parts.length });
           }
 
@@ -1134,7 +1190,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 { callbackQueryId: cq.id, text: `${draft.profile.parts[idx].hex} ➔ ${meta.emoji} ${meta.label}` },
                 fetchImpl
               );
-              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile), threadIdCb);
+              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote: draft.visionNote }), threadIdCb);
               return c.json({ ok: true, handled: "learn_role_cycled", idx, role: nextRole });
             }
           }
@@ -1147,12 +1203,101 @@ export function createApp(options: CreateAppOptions = {}) {
               { callbackQueryId: cq.id, text: draft.profile.preserveProps ? "حفظ اشیا فرعی روشن شد 🛡" : "حفظ اشیا فرعی خاموش شد" },
               fetchImpl
             );
-            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile), threadIdCb);
+            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: Boolean(env.GEMINI_API_KEY), visionNote: draft.visionNote }), threadIdCb);
             return c.json({ ok: true, handled: "learn_props_toggled", preserveProps: draft.profile.preserveProps });
+          }
+
+          if (data === "lrn:manual") {
+            draft.manualMode = !draft.manualMode;
+            draft.updatedAt = Date.now();
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: draft.manualMode ? "حالت ویرایش دستی رنگ‌ها باز شد 🛠" : "بازگشت به نمای ساده ✓" },
+              fetchImpl
+            );
+            await sendOrEdit(
+              chatIdCb,
+              msgIdCb,
+              buildPackLearnEditorScreen(draft.profile, {
+                manualMode: draft.manualMode,
+                hasVisionKey: Boolean(env.GEMINI_API_KEY),
+                visionNote: draft.visionNote,
+              }),
+              threadIdCb
+            );
+            return c.json({ ok: true, handled: "learn_manual_toggled", manualMode: draft.manualMode });
+          }
+
+          if (data === "lrn:vision") {
+            if (!env.GEMINI_API_KEY) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                {
+                  callbackQueryId: cq.id,
+                  text: "کلید GEMINI_API_KEY در تنظیمات Vercel ثبت نشده است",
+                  showAlert: true,
+                },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "learn_vision_missing_key" });
+            }
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: "👁 هوش مصنوعی در حال دیدن تصویر استیکر و تشخیص اجزا..." },
+              fetchImpl
+            );
+            await sendChatAction(env.BOT_TOKEN, chatIdCb, "typing", fetchImpl, threadIdCb);
+            const vRes = await analyzePackWithVision({
+              env,
+              profile: draft.profile,
+              images: draft.thumbImages,
+              isIsolatedColorMap: false,
+              fetchImpl,
+            });
+            if (vRes.ok) {
+              draft.profile = vRes.profile;
+              draft.visionNote = undefined;
+            } else {
+              draft.visionNote = vRes.error || "خطا در تحلیل بینایی";
+            }
+            draft.updatedAt = Date.now();
+            await sendOrEdit(
+              chatIdCb,
+              msgIdCb,
+              buildPackLearnEditorScreen(draft.profile, {
+                manualMode: draft.manualMode,
+                hasVisionKey: Boolean(env.GEMINI_API_KEY),
+                visionNote: draft.visionNote,
+              }),
+              threadIdCb
+            );
+            return c.json({ ok: true, handled: "learn_vision_done", visionOk: vRes.ok });
           }
 
           if (data.startsWith("lrn:test:")) {
             const presetKey = data.slice(9).trim();
+            const redBlueRec = PACK_SPECIALIZED_RECIPES[0];
+            const redBlueTpl: GlobalTemplate = {
+              id: "test_red_blue",
+              name: "قرمز • آبی",
+              group: "Test",
+              description: "تست دوگانه قرمز و آبی",
+              mode: "palette",
+              defaultTolerance: 3,
+              previewColors: {
+                body: redBlueRec.body,
+                stroke: redBlueRec.stroke,
+                highlight: redBlueRec.highlight,
+                beak: redBlueRec.accent,
+                beakStroke: redBlueRec.accentStroke,
+                beakHighlight: redBlueRec.accentHighlight,
+                mouth: "#2B1014",
+              },
+              mappings: [],
+              palette: [],
+              isGlobal: true,
+              createdAt: 0,
+            };
             const preset = QUICK_RECOLOR_PRESETS.find((p) => p.key === presetKey) || QUICK_RECOLOR_PRESETS[0];
             await answerCallbackQuery(
               env.BOT_TOKEN,
@@ -1175,8 +1320,9 @@ export function createApp(options: CreateAppOptions = {}) {
               catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
             }));
             const liveTpl =
-              catalog.templates.find((t) => preset.matchIds.includes(t.id)) ||
-              preset.fallback;
+              presetKey === "red_blue"
+                ? redBlueTpl
+                : catalog.templates.find((t) => preset.matchIds.includes(t.id)) || preset.fallback;
 
             // Force anatomy-profile recolor using the admin's CURRENT edited roles!
             const recolored = recolorLottieWithTemplate(
@@ -2051,15 +2197,22 @@ export function createApp(options: CreateAppOptions = {}) {
         }
         await sendChatAction(env.BOT_TOKEN, chatId, "typing", fetchImpl);
         const learnedBy = msg.from?.username ? `@${msg.from.username}` : String(senderId);
-        const { profile, sampleLottie } = await analyzePackForAdmin({
+        const srcSticker = msg.reply_to_message?.sticker || msg.sticker;
+        const singleThumbFileId = srcSticker?.thumbnail?.file_id || srcSticker?.thumb?.file_id;
+        const { profile, sampleLottie, thumbImages, visionNote } = await analyzePackForAdmin({
           setName: targetSet || undefined,
           singleFileId: targetSet ? undefined : replyTgs?.fileId,
           singleFileName: replyTgs?.fileName,
+          singleThumbFileId,
           learnedBy,
         });
         if (learnDrafts.size > 60) learnDrafts.clear();
-        learnDrafts.set(String(chatId), { profile, sampleLottie, updatedAt: Date.now() });
-        const screen = buildPackLearnEditorScreen(profile);
+        learnDrafts.set(String(chatId), { profile, sampleLottie, thumbImages, manualMode: false, visionNote, updatedAt: Date.now() });
+        const screen = buildPackLearnEditorScreen(profile, {
+          manualMode: false,
+          hasVisionKey: Boolean(env.GEMINI_API_KEY),
+          visionNote,
+        });
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {
           replyToMessageId: msg.message_id,
         });
@@ -2793,6 +2946,96 @@ export function createApp(options: CreateAppOptions = {}) {
     } catch (err) {
       return c.json({ ok: false, error: err instanceof Error ? err.message : "Delete failed" }, 502);
     }
+  });
+
+
+  app.post("/api/admin/vision-analyze", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    if (!isAdminUser(env, auth.user.id)) {
+      return c.json({ ok: false, error: "Forbidden: admin only" }, 403);
+    }
+
+    let body: {
+      setName?: string;
+      title?: string;
+      icon?: string;
+      imageBase64?: string;
+      mimeType?: string;
+      isIsolatedColorMap?: boolean;
+      autoSaveAndGenerate?: boolean;
+      parts?: Array<{ hex: string; fillCount?: number; strokeCount?: number; coverage?: number }>;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON body" }, 400);
+    }
+
+    const rawB64 = String(body.imageBase64 || "").replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "").trim();
+    if (rawB64.length < 40) {
+      return c.json({ ok: false, error: "Missing imageBase64" }, 400);
+    }
+    const rawParts = Array.isArray(body.parts) ? body.parts.filter((p) => p && isValidHex(p.hex)).slice(0, 12) : [];
+    if (rawParts.length === 0) {
+      return c.json({ ok: false, error: "Missing sticker HEX parts" }, 400);
+    }
+
+    const setName = String(body.setName || "custom_pack").trim().replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64) || "custom_pack";
+    const title = String(body.title || setName).trim().slice(0, 48);
+    const seedProfile: PackProfile = {
+      id: `pack_${setName.toLowerCase()}`,
+      setName,
+      title,
+      icon: String(body.icon || "✨").slice(0, 4),
+      sampleCount: 1,
+      preserveProps: true,
+      fingerprint: rawParts.slice(0, 4).map((p) => normalizeHex(p.hex)),
+      parts: rawParts.map((p) => ({
+        hex: normalizeHex(p.hex),
+        role: "protected",
+        coverage: Number(p.coverage ?? 1) || 1,
+        fillCount: Number(p.fillCount ?? 1) || 1,
+        strokeCount: Number(p.strokeCount ?? 0) || 0,
+      })),
+      learnedBy: auth.user.username ? `@${auth.user.username}` : String(auth.user.id),
+      updatedAt: Date.now(),
+    };
+
+    const vRes = await analyzePackWithVision({
+      env,
+      profile: seedProfile,
+      images: [{ mimeType: body.mimeType || "image/png", base64: rawB64 }],
+      isIsolatedColorMap: body.isIsolatedColorMap !== false,
+      fetchImpl,
+    });
+
+    if (!vRes.ok) {
+      return c.json({ ok: false, reason: vRes.reason, error: vRes.error || "Vision analysis failed" }, vRes.reason === "missing_key" ? 503 : 502);
+    }
+
+    let savedProfile = vRes.profile;
+    let generatedCount = 0;
+    if (body.autoSaveAndGenerate) {
+      const { profile: saved } = await packStore.upsertProfile(env, vRes.profile, fetchImpl);
+      savedProfile = saved;
+      const addedBy = auth.user.username ? `@${auth.user.username}` : String(auth.user.id);
+      const specialized = generateSpecializedTemplatesForPack(saved, addedBy);
+      const { saved: savedTpls } = await upsertGlobalTemplatesBatch(
+        env,
+        specialized,
+        `feat(vision): auto-learn "${saved.setName}" via Vision Color Map & generate ${specialized.length} specialized templates`,
+        fetchImpl
+      );
+      generatedCount = savedTpls.length;
+    }
+
+    return c.json({
+      ok: true,
+      profile: savedProfile,
+      generated_count: generatedCount,
+      model: vRes.model,
+    });
   });
 
   return app;

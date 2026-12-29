@@ -1649,3 +1649,241 @@ describe("Pack-Exclusive Specialized Templates Generator (v2.4.0)", () => {
     expect(flatBtns.some((b) => b.callback_data === "rc:obsidian")).toBe(false);
   });
 });
+
+describe("Vision Auto-Anatomy Engine (v2.5.0) — Gemini Vision + Isolated Color Map API", () => {
+  it("automatically calls Gemini Vision with sticker thumbnails during /learn and shows clean simplified UI", async () => {
+    const cherryLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          ty: 4,
+          nm: "Cherry",
+          shapes: [
+            { ty: "fl", nm: "Body", c: { a: 0, k: [0.85, 0.12, 0.21, 1] } }, // #D91F36
+            { ty: "fl", nm: "Stem", c: { a: 0, k: [0.20, 0.66, 0.33, 1] } }, // #33A854
+            { ty: "fl", nm: "Eye", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(cherryLottie)));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+    const fakeThumbBytes = new Uint8Array(64).fill(0x55);
+
+    let visionCalled = false;
+    let lastMsgText = "";
+    let lastKeyboard: Array<Array<Record<string, unknown>>> = [];
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        visionCalled = true;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        characterNameFa: "آلبالوی خندان",
+                        icon: "🍒",
+                        accentLabelFa: "چوب و برگ",
+                        summaryFa: "دو آلبالوی قرمز براق با چوب سبز و چشم‌های مشکی که ثابت می‌مانند.",
+                        parts: [
+                          { hex: "#D91F36", role: "body", labelFa: "بدنه آلبالو" },
+                          { hex: "#33A854", role: "accent", labelFa: "چوب و برگ" },
+                          { hex: "#000000", role: "protected", labelFa: "چشم" },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/getStickerSet")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              name: "CherryVision",
+              title: "Cherry",
+              sticker_type: "regular",
+              stickers: [
+                {
+                  file_id: "chv_1",
+                  file_unique_id: "u_chv",
+                  type: "regular",
+                  width: 512,
+                  height: 512,
+                  is_animated: true,
+                  is_video: false,
+                  emoji: "🍒",
+                  thumbnail: { file_id: "th_1", file_unique_id: "uth_1", width: 128, height: 128 },
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/getFile")) {
+        const b = JSON.parse(String(init?.body || "{}")) as { file_id: string };
+        const fp = b.file_id === "th_1" ? "thumbnails/ch.webp" : "stickers/ch.tgs";
+        return new Response(JSON.stringify({ ok: true, result: { file_id: b.file_id, file_path: fp } }), { status: 200 });
+      }
+      if (url.includes("/file/bot") && url.includes("thumbnails/ch.webp")) {
+        return new Response(fakeThumbBytes, { status: 200, headers: { "Content-Type": "image/webp" } });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendMessage")) {
+        const b = JSON.parse(String(init?.body || "{}")) as { text?: string; reply_markup?: { inline_keyboard?: Array<Array<Record<string, unknown>>> } };
+        lastMsgText = b.text || "";
+        if (b.reply_markup?.inline_keyboard) lastKeyboard = b.reply_markup.inline_keyboard;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 901 } }), { status: 200 });
+      }
+      if (url.includes("api.github.com")) {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const envWithVision = { ...TEST_ENV, GEMINI_API_KEY: "test_gemini_key_123" };
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const res = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 1050,
+          message: {
+            message_id: 700,
+            chat: { id: 555001, type: "private" },
+            from: { id: 555001, first_name: "Taha", username: "UndeadTalaei" },
+            text: "/learn CherryVision",
+          },
+        }),
+      },
+      envWithVision
+    );
+    expect(res.status).toBe(200);
+    expect(visionCalled).toBe(true);
+    expect(lastMsgText).toContain("AI Vision");
+    expect(lastMsgText).toContain("آلبالوی خندان");
+    expect(lastMsgText).toContain("چوب و برگ");
+    // Simplified UI by default: no lrn:cyc:* HEX wall until admin taps lrn:manual!
+    const flat = lastKeyboard.flat();
+    expect(flat.some((b) => b.callback_data === "lrn:gen")).toBe(true);
+    expect(flat.some((b) => b.callback_data === "lrn:manual")).toBe(true);
+    expect(flat.some((b) => String(b.callback_data || "").startsWith("lrn:cyc:"))).toBe(false);
+  });
+
+  it("handles POST /api/admin/vision-analyze for Web App Isolated Color Map and blocks non-admins", async () => {
+    let savedProf = false;
+    let savedTpls = false;
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        characterNameFa: "قورباغه بامزه",
+                        icon: "🐸",
+                        accentLabelFa: "زبان و گونه",
+                        summaryFa: "قورباغه سبز با چشم‌های درشت ثابت",
+                        parts: [
+                          { hex: "#38B000", role: "body", labelFa: "بدنه قورباغه" },
+                          { hex: "#000000", role: "protected", labelFa: "چشم" },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("api.github.com") && url.includes("pack-profiles.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          savedProf = true;
+          return new Response(JSON.stringify({ content: { sha: "vp2" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      if (url.includes("api.github.com") && url.includes("global-templates.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          savedTpls = true;
+          return new Response(JSON.stringify({ content: { sha: "vt2" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const envWithVision = { ...TEST_ENV, GEMINI_API_KEY: "test_gemini_key_123" };
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const adminInit = await makeSignedInitData({ id: 555001, first_name: "Taha", username: "UndeadTalaei" }, TEST_ENV.BOT_TOKEN);
+    const userInit = await makeSignedInitData({ id: 999999, first_name: "Guest" }, TEST_ENV.BOT_TOKEN);
+
+    const rForb = await app.request(
+      "https://api.tgsstudio.local/api/admin/vision-analyze",
+      {
+        method: "POST",
+        headers: { Authorization: `tma ${userInit}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ setName: "FrogPack", imageBase64: "A".repeat(80), parts: [{ hex: "#38B000" }] }),
+      },
+      envWithVision
+    );
+    expect(rForb.status).toBe(403);
+
+    const rOk = await app.request(
+      "https://api.tgsstudio.local/api/admin/vision-analyze",
+      {
+        method: "POST",
+        headers: { Authorization: `tma ${adminInit}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          setName: "FrogPack",
+          title: "Frog",
+          imageBase64: "data:image/png;base64," + "A".repeat(80),
+          isIsolatedColorMap: true,
+          autoSaveAndGenerate: true,
+          parts: [
+            { hex: "#38B000", fillCount: 5, strokeCount: 0, coverage: 1 },
+            { hex: "#000000", fillCount: 2, strokeCount: 2, coverage: 1 },
+          ],
+        }),
+      },
+      envWithVision
+    );
+    expect(rOk.status).toBe(200);
+    const jOk = (await rOk.json()) as { ok: boolean; generated_count: number; profile: { title: string; visionAnalyzed: boolean } };
+    expect(jOk.ok).toBe(true);
+    expect(jOk.profile.visionAnalyzed).toBe(true);
+    expect(jOk.profile.title).toBe("قورباغه بامزه");
+    expect(jOk.generated_count).toBe(12);
+    expect(savedProf).toBe(true);
+    expect(savedTpls).toBe(true);
+  });
+});

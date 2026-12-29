@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { AppEnv, GlobalTemplate, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
+import type { AppEnv, GlobalTemplate, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
 import { extractInitDataFromHeader, verifyTelegramInitData } from "./telegram-auth.js";
 import {
   buildDuckTemplateFromLottie,
@@ -301,7 +301,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const sendOrEdit = async (
       chatIdTarget: number,
       messageIdTarget: number | undefined,
-      screen: { text: string; replyMarkup: Record<string, unknown> }
+      screen: { text: string; replyMarkup: TelegramInlineKeyboardMarkup | Record<string, unknown> }
     ): Promise<void> => {
       if (messageIdTarget) {
         await editMessageText(

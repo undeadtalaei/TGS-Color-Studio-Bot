@@ -142,7 +142,8 @@ export interface GlobalTemplate {
   description: string;
   mode: "exact" | "palette" | "hybrid";
   defaultTolerance: number;
-  previewType?: "utya_duck";
+  targetPack?: string;
+  previewType?: "utya_duck" | "pack_custom";
   previewColors?: DuckPreviewColors;
   mappings: GlobalTemplateMapping[];
   palette: string[];
@@ -234,6 +235,7 @@ export interface PackProfile {
   parts: PackColorPart[];
   fingerprint: string[];
   preserveProps: boolean;
+  accentLabel?: string;
   sampleFileId?: string;
   learnedBy?: string;
   updatedAt: number;

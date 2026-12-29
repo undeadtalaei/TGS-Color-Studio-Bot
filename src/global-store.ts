@@ -41,10 +41,25 @@ function emptyCatalog(): GlobalTemplatesCatalog {
   return { version: 1, updatedAt: Date.now(), templates: [] };
 }
 
+export function resolveTemplatePack(t: Partial<GlobalTemplate>): string | undefined {
+  if (t.targetPack && String(t.targetPack).trim()) return String(t.targetPack).trim();
+  if (t.previewType === "utya_duck" || /اردک|utya|duck/i.test(`${t.name || ""} ${t.group || ""}`)) {
+    return "UtyaDuck";
+  }
+  return undefined;
+}
+
 function normalizeCatalog(raw: unknown): GlobalTemplatesCatalog {
   if (!raw || typeof raw !== "object") return emptyCatalog();
   const obj = raw as Partial<GlobalTemplatesCatalog>;
-  const list = Array.isArray(obj.templates) ? obj.templates.filter((t) => t && typeof t === "object" && t.id && t.name) : [];
+  const list = Array.isArray(obj.templates)
+    ? obj.templates
+        .filter((t) => t && typeof t === "object" && t.id && t.name)
+        .map((t) => {
+          const tp = resolveTemplatePack(t as Partial<GlobalTemplate>);
+          return tp ? { ...(t as GlobalTemplate), targetPack: tp } : (t as GlobalTemplate);
+        })
+    : [];
   return {
     version: Number(obj.version) || 1,
     updatedAt: Number(obj.updatedAt) || Date.now(),
@@ -188,4 +203,50 @@ export async function deleteGlobalTemplate(
     fetchImpl
   );
   return { removed, catalog: written };
+}
+
+export async function upsertGlobalTemplatesBatch(
+  env: AppEnv,
+  incoming: GlobalTemplate[],
+  commitMessage: string,
+  fetchImpl: FetchLike = fetch
+): Promise<{ saved: GlobalTemplate[]; catalog: GlobalTemplatesCatalog }> {
+  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl);
+  const now = Date.now();
+  const nextList = [...catalog.templates];
+  const saved: GlobalTemplate[] = [];
+
+  for (let i = 0; i < incoming.length; i++) {
+    const raw = incoming[i];
+    const tp = resolveTemplatePack(raw);
+    const tpl: GlobalTemplate = {
+      ...raw,
+      ...(tp ? { targetPack: tp } : {}),
+      isGlobal: true,
+    };
+    const normKey = `${(tpl.targetPack || tpl.group).trim().toLowerCase()}::${tpl.name.trim().toLowerCase()}`;
+    const existingIdx = nextList.findIndex(
+      (t) =>
+        t.id === tpl.id ||
+        `${(resolveTemplatePack(t) || t.group).trim().toLowerCase()}::${t.name.trim().toLowerCase()}` === normKey
+    );
+    const entry: GlobalTemplate = {
+      ...tpl,
+      id: existingIdx >= 0 ? nextList[existingIdx].id : tpl.id,
+      createdAt: existingIdx >= 0 ? nextList[existingIdx].createdAt : tpl.createdAt || now + i,
+      updatedAt: now + i,
+    };
+    if (existingIdx >= 0) nextList[existingIdx] = entry;
+    else nextList.push(entry);
+    saved.push(entry);
+  }
+
+  const written = await writeGlobalCatalog(
+    env,
+    { ...catalog, templates: nextList },
+    sha,
+    commitMessage,
+    fetchImpl
+  );
+  return { saved, catalog: written };
 }

@@ -11,6 +11,7 @@ import {
   compressLottieToTgs,
   decompressTgsToLottie,
   findBestTemplateMatch,
+  generateSpecializedTemplatesForPack,
   isValidHex,
   normalizeHex,
   parseAdminTemplateIntent,
@@ -52,7 +53,9 @@ import {
   deleteGlobalTemplate,
   isAdminUser,
   readGlobalCatalog,
+  resolveTemplatePack,
   upsertGlobalTemplate,
+  upsertGlobalTemplatesBatch,
 } from "./global-store.js";
 import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
@@ -152,7 +155,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.14.0");
+  url.searchParams.set("v", "4.15.0");
   return url.toString();
 }
 
@@ -299,7 +302,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.3.0",
+      version: "2.4.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -401,7 +404,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.3.0";
+    const botVersion = "2.4.0";
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -440,7 +443,7 @@ export function createApp(options: CreateAppOptions = {}) {
       targetFileId: string;
       targetFileName: string;
       emoji?: string;
-      mode: "random" | "hex" | "template" | "preset";
+      mode: "random" | "hex" | "template" | "preset" | "tpl_index";
       query?: string;
       isGroup: boolean;
       botUsername?: string;
@@ -484,11 +487,26 @@ export function createApp(options: CreateAppOptions = {}) {
         const res = recolorLottieWithTemplate(lottie, liveMatch, learnedProfile);
         outLottie = res.lottie;
         labelUsed = liveMatch.name;
+      } else if (params.mode === "tpl_index") {
+        const idx = Number(params.query ?? -1);
+        const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        const chosen = idx >= 0 && idx < catalog.templates.length ? catalog.templates[idx] : null;
+        if (!chosen) return { ok: false, reason: "قالب تخصصی پیدا نشد" };
+        const res = recolorLottieWithTemplate(lottie, chosen, learnedProfile);
+        outLottie = res.lottie;
+        labelUsed = chosen.name;
       } else {
         const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
           catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
         }));
+        const activePackLow = (learnedProfile?.setName || params.setName || "").trim().toLowerCase();
+        const packScoped = activePackLow
+          ? catalog.templates.filter((t) => (resolveTemplatePack(t) || "").toLowerCase() === activePackLow)
+          : [];
         const allCandidates: GlobalTemplate[] = [
+          ...packScoped,
           ...catalog.templates,
           ...QUICK_RECOLOR_PRESETS.map((p) => p.fallback),
         ];
@@ -1034,8 +1052,8 @@ export function createApp(options: CreateAppOptions = {}) {
             targetFileId: targetTgs.fileId,
             targetFileName: targetTgs.fileName,
             emoji,
-            mode: presetKey === "random" ? "random" : "preset",
-            query: presetKey,
+            mode: presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
+            query: presetKey.startsWith("tpl:") ? presetKey.slice(4) : presetKey,
             isGroup: isGroupCb,
             botUsername,
             setName: sourceMsg?.sticker?.set_name,
@@ -1207,6 +1225,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 ].join("\n"),
                 replyMarkup: {
                   inline_keyboard: [
+                    [btnPrimary("✨ ساخت ۱۲ قالب تخصصی همین پک", { callback_data: "lrn:gen" })],
                     [
                       btnSuccess("🧠 پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
                       btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" }),
@@ -1217,6 +1236,62 @@ export function createApp(options: CreateAppOptions = {}) {
               threadIdCb
             );
             return c.json({ ok: true, handled: "learn_saved", id: saved.id, persisted });
+          }
+
+          if (data === "lrn:gen") {
+            draft.profile.fingerprint = draft.profile.parts
+              .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
+              .slice(0, 4)
+              .map((p) => p.hex);
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: "✨ در حال ذخیره آناتومی و ساخت ۱۲ قالب تخصصی..." },
+              fetchImpl
+            );
+            const { profile: savedProf } = await packStore.upsertProfile(env, draft.profile, fetchImpl);
+            const addedBy = cq.from?.username ? `@${cq.from.username}` : String(fromId);
+            const specialized = generateSpecializedTemplatesForPack(savedProf, addedBy);
+            const { saved: savedTpls } = await upsertGlobalTemplatesBatch(
+              env,
+              specialized,
+              `feat(templates): generate ${specialized.length} pack-exclusive templates for "${savedProf.setName}"`,
+              fetchImpl
+            );
+            const accentName = savedProf.accentLabel || "جزئیات فرعی";
+            const hasAcc = savedProf.parts.some((p) => p.role === "accent");
+            const packLaunchUrl = buildMiniAppLink(miniAppBase, apiOrigin, savedProf.setName);
+            await sendOrEdit(
+              chatIdCb,
+              msgIdCb,
+              {
+                text: [
+                  `✨ <b>${savedTpls.length} قالب تخصصی برای «${escapeHtml(savedProf.title)}» ساخته و منتشر شد!</b>`,
+                  "",
+                  `📦 مخصوص پک: <code>${escapeHtml(savedProf.setName)}</code>`,
+                  hasAcc
+                    ? `🎨 طراحی دوگانه فعال: مثلاً در نسخه <b>قرمز • آبی</b>، <b>${escapeHtml(accentName)}</b> خودکار آبی فیروزه‌ای و در <b>آبسیدین</b> طلایی می‌شود.`
+                    : `🎨 طراحی اختصاصی بر اساس آناتومی بدنه، دورخط، سایه و هایلایت (چشم‌ها و جزئیات ثابت 🔒 محافظت شدند).`,
+                  "",
+                  "از الان هر کاربری این پک را باز کند، <b>فقط قالب‌های اختصاصی همین پک</b> را می‌بیند.",
+                ].join("\n"),
+                replyMarkup: {
+                  inline_keyboard: [
+                    [btnPrimary("🎨 تست پک در استودیو", { web_app: { url: packLaunchUrl } })],
+                    [
+                      btnSuccess("🧠 پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
+                      btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" }),
+                    ],
+                  ],
+                },
+              },
+              threadIdCb
+            );
+            return c.json({
+              ok: true,
+              handled: "learn_generated_pack_templates",
+              set_name: savedProf.setName,
+              generated_count: savedTpls.length,
+            });
           }
         }
 
@@ -2198,6 +2273,22 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const packUrl = buildMiniAppLink(miniAppBase, apiOrigin, pack.name);
       const kindLabel = pack.sticker_type === "custom_emoji" ? "ایموجی کاستوم متحرک" : "استیکر متحرک";
+      const packNameLow = pack.name.trim().toLowerCase();
+      const isDuckPack = packNameLow === "utyaduck" || /utya|duck/i.test(pack.name);
+      let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
+      if (hasDirectTgsMessage && !isDuckPack) {
+        const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+          catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+        }));
+        packQuickButtons = tplCat.templates
+          .map((t, idx) => ({ t, idx }))
+          .filter(({ t }) => (resolveTemplatePack(t) || "").toLowerCase() === packNameLow)
+          .slice(0, 5)
+          .map(({ t, idx }) => ({
+            label: `🎨 ${(t.shortLabel || t.name).slice(0, 14)}`,
+            callbackData: `rc:tpl:${idx}`,
+          }));
+      }
 
       await sendMessage(
         env.BOT_TOKEN,
@@ -2205,18 +2296,21 @@ export function createApp(options: CreateAppOptions = {}) {
         [
           `📦 <b>${escapeHtml(pack.title)}</b>`,
           `تعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
+          ...(packQuickButtons.length > 0 ? [`✨ <b>${packQuickButtons.length}+ قالب تخصصی</b> آماده برای این پک`] : []),
           "",
           hasDirectTgsMessage
             ? "می‌تونی همین استیکر را <b>فوری داخل چت</b> رنگ کنی یا کل پک را یکجا در استودیو بسازی:"
             : "دکمه پایین را بزن تا کل پک مستقیم در استودیو باز شود و رنگ‌آمیزی کنی:",
-          ...(senderIsAdmin
-            ? ["", "👑 <i>ادمین: برای افزودن رنگ این استیکر به قالب‌های جهانی روی استیکر Reply کن:</i> <code>/addduck سفید</code>"]
+          ...(senderIsAdmin && !isDuckPack && packQuickButtons.length === 0
+            ? ["", "👑 <i>ادمین: با دکمه سبز پایین آناتومی این پک را تحلیل کن و ۱۲ قالب تخصصی اختصاصی‌اش را بساز.</i>"]
             : []),
         ].join("\n"),
         buildStickerActionKeyboard({
           primaryLabel: `🎨 رنگ‌آمیزی کل پک (${animatedCount})`,
           primaryUrl: packUrl,
           hasInstantRecolor: hasDirectTgsMessage,
+          isDuckPack,
+          packQuickButtons,
           adminLearnSetName: senderIsAdmin ? pack.name : undefined,
         }),
         fetchImpl,
@@ -2663,7 +2757,8 @@ export function createApp(options: CreateAppOptions = {}) {
       description: String(body.description || `قالب جهانی ${group}`).trim().slice(0, 180),
       mode,
       defaultTolerance: Math.max(1, Math.min(35, Number(body.defaultTolerance ?? (mode === "exact" ? 3 : 12)))),
-      previewType: body.previewType === "utya_duck" ? "utya_duck" : undefined,
+      targetPack: typeof body.targetPack === "string" && body.targetPack.trim() ? body.targetPack.trim() : body.previewType === "utya_duck" ? "UtyaDuck" : undefined,
+      previewType: body.previewType === "utya_duck" ? "utya_duck" : body.previewType === "pack_custom" ? "pack_custom" : undefined,
       previewColors: body.previewType === "utya_duck" && body.previewColors ? body.previewColors : undefined,
       mappings,
       palette,

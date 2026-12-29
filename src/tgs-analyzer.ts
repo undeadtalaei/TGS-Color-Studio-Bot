@@ -424,6 +424,7 @@ export function buildDuckTemplateFromLottie(
       : `تبدیل اردک زرد اصلی به ${displayName} (همراه با رنگ نوک اختصاصی)`,
     mode: "exact",
     defaultTolerance: 3,
+    targetPack: "UtyaDuck",
     previewType: "utya_duck",
     previewColors,
     mappings,
@@ -873,6 +874,7 @@ export function analyzePackAnatomy(
     parts,
     fingerprint: fingerprint.length >= 2 ? fingerprint : parts.slice(0, 3).map((p) => p.hex),
     preserveProps: true,
+    accentLabel: inferPackAccentLabel(meta.title, meta.setName),
     sampleFileId: meta.sampleFileId,
     learnedBy: meta.learnedBy,
     updatedAt: Date.now(),
@@ -1225,4 +1227,276 @@ export function findBestTemplateMatch(
     if (hay.includes(q)) return t;
   }
   return null;
+}
+
+export function inferPackAccentLabel(title: string, setName: string): string {
+  const hay = `${title || ""} ${setName || ""}`.toLowerCase();
+  if (/(duck|utya|bird|goose|chick|اردک|مرغ|پرنده)/.test(hay)) return "نوک";
+  if (/(cherry|apple|berry|peach|lemon|fruit|plant|flower|leaf|آلبالو|گیلاس|میوه|سیب|گل|برگ|هلو)/.test(hay)) return "چوب و برگ";
+  if (/(cat|kitty|bunny|rabbit|bear|dog|puppy|fox|wolf|panda|گربه|خرگوش|خرس|سگ|روباه|پاندا)/.test(hay)) return "گوش و جزئیات";
+  if (/(frog|pepe|turtle|dino|قورباغه|پپه|دایناسور)/.test(hay)) return "لب و جزئیات";
+  if (/(ghost|skull|robot|alien|روح|ربات)/.test(hay)) return "اکسنت";
+  return "جزئیات فرعی";
+}
+
+export interface SpecializedPackRecipe {
+  slug: string;
+  shortLabel: string;
+  accentNote: string;
+  body: string;
+  stroke: string;
+  highlight: string;
+  accent: string;
+  accentStroke: string;
+  accentHighlight: string;
+}
+
+/**
+ * 12 Curated Dual-Part Art-Direction Recipes applied structurally to ANY learned pack.
+ * Example: On UtyaDuck -> Red Body + Blue Beak; on a Cherry pack -> Red Cherry + Blue Stem!
+ */
+export const PACK_SPECIALIZED_RECIPES: SpecializedPackRecipe[] = [
+  {
+    slug: "red_blue",
+    shortLabel: "قرمز • آبی",
+    accentNote: "آبی فیروزه‌ای",
+    body: "#DD0412",
+    stroke: "#9E0914",
+    highlight: "#F5414D",
+    accent: "#1DD6D6",
+    accentStroke: "#00726F",
+    accentHighlight: "#CCFFFF",
+  },
+  {
+    slug: "obsidian_gold",
+    shortLabel: "آبسیدین طلایی",
+    accentNote: "طلای ۲۴ عیار",
+    body: "#171412",
+    stroke: "#D4A138",
+    highlight: "#9A7730",
+    accent: "#F5C443",
+    accentStroke: "#9A6B11",
+    accentHighlight: "#FFF6C4",
+  },
+  {
+    slug: "iridescent_chrome",
+    shortLabel: "کروم یاسی",
+    accentNote: "یاسی هولوگرام",
+    body: "#CFD9E8",
+    stroke: "#463E6B",
+    highlight: "#E8FFFE",
+    accent: "#C89BFF",
+    accentStroke: "#5B3782",
+    accentHighlight: "#FFF0FB",
+  },
+  {
+    slug: "pearl_coral",
+    shortLabel: "مرواریدی",
+    accentNote: "مرجانی زنده",
+    body: "#F4F7FA",
+    stroke: "#94A3B8",
+    highlight: "#FFFFFF",
+    accent: "#FF5D1F",
+    accentStroke: "#C23608",
+    accentHighlight: "#FFB484",
+  },
+  {
+    slug: "cyber_lime",
+    shortLabel: "نئون لایم",
+    accentNote: "لایم سایبری",
+    body: "#A3E635",
+    stroke: "#3F6212",
+    highlight: "#ECFCCB",
+    accent: "#22C55E",
+    accentStroke: "#14532D",
+    accentHighlight: "#BBF7D0",
+  },
+  {
+    slug: "sakura_mint",
+    shortLabel: "ساکورا نعنا",
+    accentNote: "نعنایی خنک",
+    body: "#FF94DE",
+    stroke: "#B8329E",
+    highlight: "#FFD6F3",
+    accent: "#34D399",
+    accentStroke: "#047857",
+    accentHighlight: "#D1FAE5",
+  },
+  {
+    slug: "cobalt_gold",
+    shortLabel: "کبالت طلایی",
+    accentNote: "طلایی روشن",
+    body: "#2F6BFF",
+    stroke: "#0E2A8A",
+    highlight: "#93B8FF",
+    accent: "#FACC15",
+    accentStroke: "#A16207",
+    accentHighlight: "#FEF08A",
+  },
+  {
+    slug: "galaxy_cyan",
+    shortLabel: "کهکشانی سیان",
+    accentNote: "سیان برقی",
+    body: "#6D28D9",
+    stroke: "#2E1065",
+    highlight: "#C4B5FD",
+    accent: "#00E5FF",
+    accentStroke: "#0284C7",
+    accentHighlight: "#CFFAFE",
+  },
+  {
+    slug: "gold_ruby",
+    shortLabel: "طلایی یاقوتی",
+    accentNote: "یاقوتی تند",
+    body: "#F2C14E",
+    stroke: "#7A4B08",
+    highlight: "#FFF3B8",
+    accent: "#E11D48",
+    accentStroke: "#881337",
+    accentHighlight: "#FDA4AF",
+  },
+  {
+    slug: "cyberpunk_pink",
+    shortLabel: "سایبرپانک",
+    accentNote: "سرخابی برقی",
+    body: "#FCEE09",
+    stroke: "#581C87",
+    highlight: "#FEF9C3",
+    accent: "#FF007F",
+    accentStroke: "#831843",
+    accentHighlight: "#FBCFE8",
+  },
+  {
+    slug: "matrix_green",
+    shortLabel: "ماتریکس",
+    accentNote: "سبز هکری",
+    body: "#0B120C",
+    stroke: "#22C55E",
+    highlight: "#15803D",
+    accent: "#4ADE80",
+    accentStroke: "#166534",
+    accentHighlight: "#BBF7D0",
+  },
+  {
+    slug: "arctic_cobalt",
+    shortLabel: "یخی قطبی",
+    accentNote: "کبالت سرد",
+    body: "#BAE6FD",
+    stroke: "#0284C7",
+    highlight: "#F0F9FF",
+    accent: "#2563EB",
+    accentStroke: "#1E3A8A",
+    accentHighlight: "#DBEAFE",
+  },
+];
+
+/**
+ * Generates 12 pack-exclusive, exact-mapping templates bound strictly to `profile.setName`.
+ * Each template pairs the pack's body/stroke/shadow/highlight AND accent part (e.g., beak or cherry stem)
+ * using deliberate dual-part contrast while keeping all protected parts (eyes/glare/mouth) untouched.
+ */
+export function generateSpecializedTemplatesForPack(
+  profile: PackProfile,
+  addedBy = "admin"
+): GlobalTemplate[] {
+  const accentLabel = profile.accentLabel || inferPackAccentLabel(profile.title, profile.setName);
+  const shortTitle = (profile.title || profile.setName).trim().slice(0, 26);
+  const groupLabel = `${profile.icon || "✨"} ${shortTitle}`;
+  const cleanPackSlug = profile.setName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "pack";
+
+  const bodyParts = profile.parts.filter((p) => p.role === "body");
+  const primaryBody = bodyParts[0] || null;
+  const primaryBodyHsl = primaryBody
+    ? rgbToHsl(hexToRgb(primaryBody.hex).r, hexToRgb(primaryBody.hex).g, hexToRgb(primaryBody.hex).b)
+    : null;
+  const hasAccentPart = profile.parts.some((p) => p.role === "accent");
+  const now = Date.now();
+
+  return PACK_SPECIALIZED_RECIPES.map((rec, idx) => {
+    const bRgb = hexToRgb(rec.body);
+    const sRgb = hexToRgb(rec.stroke);
+    const bHsl = rgbToHsl(bRgb.r, bRgb.g, bRgb.b);
+    const shadowHex =
+      bHsl.l < 30
+        ? hslToHex(bHsl.h, bHsl.s, Math.max(7, bHsl.l - 6))
+        : rgbToHex(
+            Math.round(bRgb.r * 0.62 + sRgb.r * 0.38),
+            Math.round(bRgb.g * 0.62 + sRgb.g * 0.38),
+            Math.round(bRgb.b * 0.62 + sRgb.b * 0.38)
+          );
+
+    const mappings: GlobalTemplateMapping[] = [];
+    profile.parts.forEach((part, pIdx) => {
+      if (part.role === "protected") return;
+      let target = rec.body;
+      let label = `${part.label || part.role} ← ${rec.shortLabel}`;
+      if (part.role === "body") {
+        if (primaryBody && primaryBodyHsl && part.hex !== primaryBody.hex) {
+          const pRgb = hexToRgb(part.hex);
+          const pHsl = rgbToHsl(pRgb.r, pRgb.g, pRgb.b);
+          const dL = clamp(pHsl.l - primaryBodyHsl.l, -18, 18);
+          target = Math.abs(dL) >= 3 ? hslToHex(bHsl.h, bHsl.s, clamp(bHsl.l + dL * 0.75, 8, 97)) : rec.body;
+        } else {
+          target = rec.body;
+        }
+      } else if (part.role === "stroke") {
+        target = rec.stroke;
+      } else if (part.role === "shadow") {
+        target = shadowHex;
+      } else if (part.role === "highlight") {
+        target = rec.highlight;
+      } else if (part.role === "accent") {
+        target = rec.accent;
+        label = `${accentLabel} ← ${rec.accentNote}`;
+      }
+
+      mappings.push({
+        id: `mp_${cleanPackSlug}_${rec.slug}_${pIdx}`.slice(0, 48),
+        source: normalizeHex(part.hex),
+        target: normalizeHex(target),
+        tolerance: 4,
+        enabled: true,
+        label,
+      });
+    });
+
+    const accentDesc = hasAccentPart ? ` • ${accentLabel}: ${rec.accentNote}` : "";
+    return {
+      id: `cpt_pack_${cleanPackSlug}_${rec.slug}`.slice(0, 56),
+      name: `${shortTitle} • ${rec.shortLabel}`,
+      shortLabel: rec.shortLabel,
+      group: groupLabel,
+      targetPack: profile.setName,
+      description: `قالب تخصصی ${shortTitle} (${rec.shortLabel}${accentDesc}) — چشم‌ها و جزئیات ثابت دست‌نخورده می‌ماند`,
+      mode: "exact",
+      defaultTolerance: 4,
+      previewType: profile.setName.toLowerCase() === "utyaduck" ? "utya_duck" : "pack_custom",
+      previewColors: {
+        body: rec.body,
+        stroke: rec.stroke,
+        highlight: rec.highlight,
+        beak: rec.accent,
+        beakStroke: rec.accentStroke,
+        beakHighlight: rec.accentHighlight,
+        mouth: "#2B1014",
+      },
+      mappings,
+      palette: [],
+      adjustments: {
+        hue: 0,
+        saturation: 0,
+        lightness: 0,
+        contrast: 0,
+        grayscale: false,
+        invert: false,
+      },
+      isGlobal: true,
+      createdAt: now + idx,
+      updatedAt: now + idx,
+      addedBy,
+    };
+  });
 }

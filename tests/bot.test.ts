@@ -1471,3 +1471,181 @@ describe("Pack Anatomy Brain & Natural Recoloring (v2.3.0)", () => {
     expect(jPub.profiles.some((p) => p.setName === "GingerCatPack")).toBe(true);
   });
 });
+
+describe("Pack-Exclusive Specialized Templates Generator (v2.4.0)", () => {
+  it("generates 12 pack-exclusive templates for a Cherry pack where Red Cherry has a blue stem and protects eyes", async () => {
+    const { generateSpecializedTemplatesForPack } = await import("../src/tgs-analyzer.js");
+    const cherryProfile = {
+      id: "pack_cherrypack",
+      setName: "CherryPack",
+      title: "آلبالو متحرک",
+      icon: "🍒",
+      sampleCount: 4,
+      preserveProps: true,
+      accentLabel: "چوب و برگ",
+      fingerprint: ["#D91E36", "#8A0E22", "#34A853"],
+      parts: [
+        { hex: "#D91E36", role: "body" as const, coverage: 1, fillCount: 8, strokeCount: 0, label: "بدنه آلبالو" },
+        { hex: "#8A0E22", role: "stroke" as const, coverage: 1, fillCount: 0, strokeCount: 6, label: "دورخط" },
+        { hex: "#FF6B7B", role: "highlight" as const, coverage: 0.8, fillCount: 2, strokeCount: 0, label: "هایلایت" },
+        { hex: "#34A853", role: "accent" as const, coverage: 1, fillCount: 3, strokeCount: 1, label: "چوب و برگ" },
+        { hex: "#000000", role: "protected" as const, coverage: 1, fillCount: 2, strokeCount: 2, label: "چشم" },
+      ],
+      updatedAt: Date.now(),
+    };
+
+    const tpls = generateSpecializedTemplatesForPack(cherryProfile, "@UndeadTalaei");
+    expect(tpls.length).toBe(12);
+    expect(tpls.every((t) => t.targetPack === "CherryPack" && t.mode === "exact")).toBe(true);
+
+    const redBlue = tpls.find((t) => t.id.includes("red_blue"))!;
+    expect(redBlue).toBeTruthy();
+    const stemRule = redBlue.mappings.find((m) => m.source === "#34A853");
+    expect(stemRule?.target).toBe("#1DD6D6"); // Blue/cyan stem on red cherry!
+    expect(redBlue.mappings.some((m) => m.source === "#000000")).toBe(false); // Eyes strictly protected!
+  });
+
+  it("handles lrn:gen atomically and shows ONLY CherryPack quick buttons when a CherryPack sticker is sent", async () => {
+    const cherryLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          ty: 4,
+          nm: "Cherry",
+          shapes: [
+            { ty: "fl", nm: "Body", c: { a: 0, k: [0.85, 0.12, 0.21, 1] } },
+            { ty: "st", nm: "Outline", c: { a: 0, k: [0.54, 0.05, 0.13, 1] } },
+            { ty: "fl", nm: "Stem", c: { a: 0, k: [0.20, 0.66, 0.33, 1] } },
+            { ty: "fl", nm: "Stem2", c: { a: 0, k: [0.20, 0.66, 0.33, 1] } },
+            { ty: "fl", nm: "Eye", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(cherryLottie)));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let savedProfilesB64: string | null = null;
+    let savedTemplatesB64: string | null = null;
+    let lastPackKeyboard: Array<Array<Record<string, unknown>>> = [];
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com") && url.includes("pack-profiles.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          savedProfilesB64 = (JSON.parse(String(init?.body || "{}")) as { content: string }).content;
+          return new Response(JSON.stringify({ content: { sha: "p2" } }), { status: 200 });
+        }
+        if (!savedProfilesB64) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+        return new Response(JSON.stringify({ sha: "p1", content: savedProfilesB64 }), { status: 200 });
+      }
+      if (url.includes("api.github.com") && url.includes("global-templates.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          savedTemplatesB64 = (JSON.parse(String(init?.body || "{}")) as { content: string }).content;
+          return new Response(JSON.stringify({ content: { sha: "t2" } }), { status: 200 });
+        }
+        if (!savedTemplatesB64) {
+          const seed = { version: 1, updatedAt: 1, templates: [{ id: "cpt_duck_1", name: "اردک سفید", targetPack: "UtyaDuck", group: "🦆 اردک", description: "", mode: "exact", defaultTolerance: 3, mappings: [], palette: [], isGlobal: true, createdAt: 1 }] };
+          return new Response(JSON.stringify({ sha: "t0", content: Buffer.from(JSON.stringify(seed)).toString("base64") }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ sha: "t1", content: savedTemplatesB64 }), { status: 200 });
+      }
+      if (url.includes("/getStickerSet")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              name: "CherryPack",
+              title: "آلبالو",
+              sticker_type: "regular",
+              stickers: [{ file_id: "ch_1", file_unique_id: "chu1", type: "regular", width: 512, height: 512, is_animated: true, is_video: false, emoji: "🍒" }],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "ch_1", file_path: "stickers/ch.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendMessage")) {
+        const b = JSON.parse(String(init?.body || "{}")) as { reply_markup?: { inline_keyboard?: Array<Array<Record<string, unknown>>> } };
+        if (b.reply_markup?.inline_keyboard) lastPackKeyboard = b.reply_markup.inline_keyboard;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 800 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const postWh = (payload: Record<string, unknown>) =>
+      app.request(
+        "https://api.tgsstudio.local/webhook",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+          body: JSON.stringify(payload),
+        },
+        TEST_ENV
+      );
+
+    // 1. Admin runs /learn CherryPack
+    await postWh({
+      update_id: 1010,
+      message: {
+        message_id: 600,
+        chat: { id: 555001, type: "private" },
+        from: { id: 555001, first_name: "Taha", username: "UndeadTalaei" },
+        text: "/learn CherryPack",
+      },
+    });
+
+    // 2. Admin clicks lrn:gen -> generates & commits 12 CherryPack-only templates!
+    const rGen = await postWh({
+      update_id: 1011,
+      callback_query: {
+        id: "cb_gen",
+        from: { id: 555001, first_name: "Taha", username: "UndeadTalaei" },
+        message: { message_id: 601, chat: { id: 555001, type: "private" } },
+        data: "lrn:gen",
+      },
+    });
+    const jGen = (await rGen.json()) as { handled: string; generated_count: number; set_name: string };
+    expect(jGen.handled).toBe("learn_generated_pack_templates");
+    expect(jGen.set_name).toBe("CherryPack");
+    expect(jGen.generated_count).toBe(12);
+
+    // 3. Regular user sends a CherryPack sticker -> quick buttons use CherryPack's rc:tpl:* (NO Duck presets!)
+    await postWh({
+      update_id: 1012,
+      message: {
+        message_id: 602,
+        chat: { id: 999, type: "private" },
+        from: { id: 999, first_name: "User" },
+        sticker: {
+          file_id: "ch_1",
+          file_unique_id: "chu1",
+          type: "regular",
+          width: 512,
+          height: 512,
+          is_animated: true,
+          is_video: false,
+          emoji: "🍒",
+          set_name: "CherryPack",
+        },
+      },
+    });
+    const flatBtns = lastPackKeyboard.flat();
+    expect(flatBtns.some((b) => String(b.callback_data || "").startsWith("rc:tpl:"))).toBe(true);
+    expect(flatBtns.some((b) => b.callback_data === "rc:obsidian")).toBe(false);
+  });
+});

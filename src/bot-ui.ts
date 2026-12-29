@@ -469,6 +469,8 @@ export function buildStickerActionKeyboard(params: {
   primaryLabel: string;
   primaryUrl: string;
   hasInstantRecolor: boolean;
+  isDuckPack?: boolean;
+  packQuickButtons?: Array<{ label: string; callbackData: string }>;
   adminLearnSetName?: string;
 }): TelegramInlineKeyboardMarkup {
   const rows: TelegramInlineKeyboardButton[][] = [
@@ -476,27 +478,39 @@ export function buildStickerActionKeyboard(params: {
   ];
 
   if (params.hasInstantRecolor) {
-    rows.push([
-      btnGlass("🖤 آبسیدین", { callback_data: "rc:obsidian" }),
-      btnGlass("🪞 کروم", { callback_data: "rc:chrome" }),
-      btnGlass("🤍 سفید", { callback_data: "rc:white" }),
-    ]);
-    rows.push([
-      btnGlass("💚 نئون لایم", { callback_data: "rc:lime" }),
-      btnGlass("⚡ سایبرپانک", { callback_data: "rc:cyber" }),
-      btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }),
-    ]);
+    const customBtns = params.packQuickButtons || [];
+    if (customBtns.length > 0) {
+      const top = customBtns.slice(0, 5).map((b) => btnGlass(b.label, { callback_data: b.callbackData }));
+      top.push(btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }));
+      for (let i = 0; i < top.length; i += 3) {
+        rows.push(top.slice(i, i + 3));
+      }
+    } else if (params.isDuckPack) {
+      rows.push([
+        btnGlass("🖤 آبسیدین", { callback_data: "rc:obsidian" }),
+        btnGlass("🪞 کروم", { callback_data: "rc:chrome" }),
+        btnGlass("🤍 سفید", { callback_data: "rc:white" }),
+      ]);
+      rows.push([
+        btnGlass("💚 نئون لایم", { callback_data: "rc:lime" }),
+        btnGlass("⚡ سایبرپانک", { callback_data: "rc:cyber" }),
+        btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }),
+      ]);
+    } else {
+      // Unlearned / non-duck pack without specialized templates yet: never leak Duck presets onto it!
+      rows.push([btnSuccess("🎲 رنگ‌آمیزی تصادفی طبیعی", { callback_data: "rc:random" })]);
+    }
   }
 
   if (params.adminLearnSetName) {
     rows.push([
-      btnSuccess("🧠 تحلیل و آموزش آناتومی این پک (ادمین)", {
+      btnSuccess("🧠 تحلیل و ساخت قالب تخصصی این پک (ادمین)", {
         callback_data: `lrn:go:${params.adminLearnSetName}`.slice(0, 64),
       }),
     ]);
   }
   rows.push([
-    btnGlass("🗂️ گالری ۵۵ قالب", { callback_data: "nav:ducks:all:0" }),
+    btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
     btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" }),
   ]);
 
@@ -880,12 +894,15 @@ export function buildPackLearnEditorScreen(profile: PackProfile): {
     btnGlass("🧪 تست کروم", { callback_data: "lrn:test:chrome" }),
   ]);
 
-  // Preserve props toggle + Save button
+  // Preserve props toggle + Save button + 1-click Specialized Pack Templates Generator
   rows.push([
     btnGlass(profile.preserveProps ? "🛡 حفظ اشیا فرعی: روشن" : "🛡 حفظ اشیا فرعی: خاموش", {
       callback_data: "lrn:props",
     }),
-    btnSuccess("💾 ذخیره در مغز ربات", { callback_data: "lrn:save" }),
+    btnSuccess("💾 ذخیره آناتومی", { callback_data: "lrn:save" }),
+  ]);
+  rows.push([
+    btnPrimary("✨ ذخیره + ساخت ۱۲ قالب تخصصی همین پک", { callback_data: "lrn:gen" }),
   ]);
 
   rows.push([

@@ -650,7 +650,7 @@ export function createApp(options: CreateAppOptions = {}) {
               emoji,
               replyToMessageId: replyId,
               messageThreadId: threadIdCb,
-              replyMarkup: buildRecoloredStickerKeyboard(studioUrl, { isGroup: cbIsGroup, groupDeepLink }),
+              replyMarkup: buildRecoloredStickerKeyboard(cbIsGroup && groupDeepLink ? groupDeepLink : studioUrl, cbIsGroup),
             },
             fetchImpl
           );
@@ -915,7 +915,7 @@ export function createApp(options: CreateAppOptions = {}) {
         } else if (isValidHex(queryArg)) {
           const res = recolorLottieWithHex(lottie, queryArg);
           outLottie = res.lottie;
-          modeUsed = `hex_${res.targetHex}`;
+          modeUsed = `hex_${res.hex}`;
         } else {
           const qLower = queryArg.toLowerCase();
           const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
@@ -960,7 +960,7 @@ export function createApp(options: CreateAppOptions = {}) {
             emoji: sourceSticker?.emoji || "✨",
             replyToMessageId: replyTargetId,
             messageThreadId: threadId,
-            replyMarkup: buildRecoloredStickerKeyboard(groupDeepLink, { isGroup: true, groupDeepLink }),
+            replyMarkup: buildRecoloredStickerKeyboard(groupDeepLink, true),
           },
           fetchImpl
         );

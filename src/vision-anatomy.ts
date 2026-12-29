@@ -14,7 +14,7 @@ const VALID_ROLES = new Set<AnatomyRole>([
 
 const VISION_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const VISION_CACHE_MAX = 64;
-const VISION_REQUEST_TIMEOUT_MS = 14000;
+const VISION_REQUEST_TIMEOUT_MS = 28000;
 
 export interface VisionImageInput {
   mimeType: string;
@@ -349,11 +349,12 @@ export async function analyzePackWithVision(params: {
         headers: { "Content-Type": "application/json" },
         body: payload,
       };
-      let resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
+      const timeoutForModel = targetModel.includes("carbon") ? 28000 : 18000;
+      let resp = await fetchWithTimeout(fetchImpl, ep, reqInit, timeoutForModel);
       if (resp.status === 503 || resp.status === 429) {
-        const jitter = 450 + Math.floor(Math.random() * 550);
+        const jitter = 400 + Math.floor(Math.random() * 450);
         await sleepMs(jitter);
-        resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
+        resp = await fetchWithTimeout(fetchImpl, ep, reqInit, timeoutForModel);
       }
       return resp;
     };
@@ -416,7 +417,14 @@ export async function analyzePackWithVision(params: {
           latencyMs: Date.now() - startedAt,
         };
       } catch (err) {
-        lastError = err instanceof Error ? err.message : "Vision request failed";
+        const isAbort =
+          (err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message))) ||
+          String(err || "").toLowerCase().includes("abort");
+        lastError = isAbort
+          ? `مهلت زمانی مدل ${m} تمام شد — در حال تلاش با مدل بعدی`
+          : err instanceof Error
+            ? err.message
+            : "Vision request failed";
         lastReason = "api_error";
       }
     }

@@ -1,6 +1,6 @@
 {
   "name": "tgs-color-studio-bot",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "private": true,
   "type": "module",
   "description": "TypeScript Telegram Bot + Mini App API gateway for TGS Color Studio (Cloudflare Workers & Vercel)",

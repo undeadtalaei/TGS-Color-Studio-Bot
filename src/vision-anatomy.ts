@@ -142,8 +142,6 @@ export async function analyzePackWithVision(params: {
 
   const model = (params.env.GEMINI_VISION_MODEL || DEFAULT_GEMINI_MODEL).trim();
   const fetchImpl = params.fetchImpl || fetch;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
   const promptText = buildVisionPrompt(params.profile, Boolean(params.isIsolatedColorMap));
   const requestParts: Array<Record<string, unknown>> = [
     ...validImages.map((img) => ({
@@ -155,70 +153,51 @@ export async function analyzePackWithVision(params: {
     { text: promptText },
   ];
 
-  try {
-    const res = await fetchImpl(endpoint, {
+  const candidateModels = params.env.GEMINI_VISION_MODEL
+    ? [model]
+    : Array.from(new Set([model, "gemini-2.5-flash-lite", "gemini-2.0-flash-lite"]));
+
+  const callModelOnce = async (targetModel: string): Promise<Response> => {
+    const ep = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const payload = JSON.stringify({
+      contents: [{ role: "user", parts: requestParts }],
+      generationConfig: {
+        temperature: 0.15,
+        responseMimeType: "application/json",
+      },
+    });
+    let resp = await fetchImpl(ep, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: requestParts }],
-        generationConfig: {
-          temperature: 0.15,
-          responseMimeType: "application/json",
-        },
-      }),
+      body: payload,
     });
+    if (resp.status === 503 || resp.status === 429) {
+      await new Promise((r) => setTimeout(r, 900));
+      resp = await fetchImpl(ep, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+    }
+    return resp;
+  };
+
+  try {
+    let res: Response | null = null;
+    let usedModel = model;
+    for (const m of candidateModels) {
+      usedModel = m;
+      const attempt = await callModelOnce(m);
+      res = attempt;
+      if (attempt.ok) break;
+      if (attempt.status !== 404 && attempt.status !== 503 && attempt.status !== 429) break;
+    }
+    if (!res) {
+      return { ok: false, profile: params.profile, reason: "api_error", error: "No response from Gemini", model: usedModel };
+    }
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      if (res.status === 404 && !params.env.GEMINI_VISION_MODEL && model !== "gemini-2.5-flash-lite") {
-        const fbModel = "gemini-2.5-flash-lite";
-        const fbEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${fbModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const fbRes = await fetchImpl(fbEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: requestParts }],
-            generationConfig: { temperature: 0.15, responseMimeType: "application/json" },
-          }),
-        });
-        if (fbRes.ok) {
-          const fbPayload = (await fbRes.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          const fbRaw = fbPayload?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-          const fbParsed = JSON.parse(extractJsonText(fbRaw)) as RawGeminiAnatomyJson;
-          if (fbParsed && typeof fbParsed === "object") {
-            const byHexFb = new Map<string, { role: AnatomyRole; labelFa?: string }>();
-            for (const item of Array.isArray(fbParsed.parts) ? fbParsed.parts : []) {
-              if (!item?.hex || !item?.role) continue;
-              const roleClean = String(item.role).trim().toLowerCase() as AnatomyRole;
-              if (!VALID_ROLES.has(roleClean)) continue;
-              byHexFb.set(normalizeHex(item.hex), {
-                role: roleClean,
-                labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
-              });
-            }
-            const updatedPartsFb = params.profile.parts.map((part) => {
-              const hit = byHexFb.get(normalizeHex(part.hex));
-              return hit ? { ...part, role: hit.role, label: hit.labelFa || part.label } : part;
-            });
-            return {
-              ok: true,
-              profile: {
-                ...params.profile,
-                title: fbParsed.characterNameFa?.trim() || params.profile.title,
-                icon: fbParsed.icon?.trim() || params.profile.icon,
-                accentLabel: fbParsed.accentLabelFa?.trim() || params.profile.accentLabel,
-                parts: updatedPartsFb,
-                visionAnalyzed: true,
-                visionSummary: fbParsed.summaryFa?.trim() || undefined,
-                updatedAt: Date.now(),
-              },
-              model: fbModel,
-            };
-          }
-        }
-      }
       return {
         ok: false,
         profile: params.profile,
@@ -294,7 +273,7 @@ export async function analyzePackWithVision(params: {
       updatedAt: Date.now(),
     };
 
-    return { ok: true, profile: updatedProfile, model };
+    return { ok: true, profile: updatedProfile, model: usedModel };
   } catch (err) {
     return {
       ok: false,

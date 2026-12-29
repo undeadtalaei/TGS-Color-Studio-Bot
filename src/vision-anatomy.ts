@@ -2,7 +2,7 @@ import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js
 import type { FetchLike } from "./telegram-api.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-2.0-flash";
 const VALID_ROLES = new Set<AnatomyRole>([
   "body",
   "stroke",
@@ -170,6 +170,55 @@ export async function analyzePackWithVision(params: {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
+      if (res.status === 404 && !params.env.GEMINI_VISION_MODEL && model !== "gemini-1.5-flash") {
+        const fbModel = "gemini-1.5-flash";
+        const fbEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${fbModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const fbRes = await fetchImpl(fbEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: requestParts }],
+            generationConfig: { temperature: 0.15, responseMimeType: "application/json" },
+          }),
+        });
+        if (fbRes.ok) {
+          const fbPayload = (await fbRes.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const fbRaw = fbPayload?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+          const fbParsed = JSON.parse(extractJsonText(fbRaw)) as RawGeminiAnatomyJson;
+          if (fbParsed && typeof fbParsed === "object") {
+            const byHexFb = new Map<string, { role: AnatomyRole; labelFa?: string }>();
+            for (const item of Array.isArray(fbParsed.parts) ? fbParsed.parts : []) {
+              if (!item?.hex || !item?.role) continue;
+              const roleClean = String(item.role).trim().toLowerCase() as AnatomyRole;
+              if (!VALID_ROLES.has(roleClean)) continue;
+              byHexFb.set(normalizeHex(item.hex), {
+                role: roleClean,
+                labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
+              });
+            }
+            const updatedPartsFb = params.profile.parts.map((part) => {
+              const hit = byHexFb.get(normalizeHex(part.hex));
+              return hit ? { ...part, role: hit.role, label: hit.labelFa || part.label } : part;
+            });
+            return {
+              ok: true,
+              profile: {
+                ...params.profile,
+                title: fbParsed.characterNameFa?.trim() || params.profile.title,
+                icon: fbParsed.icon?.trim() || params.profile.icon,
+                accentLabel: fbParsed.accentLabelFa?.trim() || params.profile.accentLabel,
+                parts: updatedPartsFb,
+                visionAnalyzed: true,
+                visionSummary: fbParsed.summaryFa?.trim() || undefined,
+                updatedAt: Date.now(),
+              },
+              model: fbModel,
+            };
+          }
+        }
+      }
       return {
         ok: false,
         profile: params.profile,

@@ -54,6 +54,22 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "admin", description: "پنل مدیریت ادمین" },
 ];
 
+export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "c", description: "تغییر رنگ فوری استیکر (ریپلای + نام رنگ یا #HEX)" },
+  { command: "r", description: "رنگ‌آمیزی تصادفی استیکر (ریپلای روی استیکر)" },
+  { command: "pack", description: "اطلاعات پک و ورود به استودیو" },
+  { command: "duck", description: "گالری ۵۵+ قالب آماده اردک" },
+  { command: "help", description: "راهنمای سریع استفاده در گروه" },
+];
+
+/** In Telegram groups/supergroups, web_app buttons are rejected (BUTTON_TYPE_INVALID); always use url there. */
+export function studioAction(
+  url: string,
+  isGroup: boolean
+): Omit<TelegramInlineKeyboardButton, "text" | "style"> {
+  return isGroup ? { url } : { web_app: { url } };
+}
+
 export const QUICK_RECOLOR_PRESETS: Array<{
   key: string;
   label: string;
@@ -325,6 +341,7 @@ export function buildDuckGalleryScreen(params: {
   cat: GalleryCategory;
   page: number;
   duckUrl: string;
+  isGroup?: boolean;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const filtered = filterTemplatesByCategory(params.allTemplates, params.cat);
   const perPage = 8;
@@ -385,9 +402,12 @@ export function buildDuckGalleryScreen(params: {
     rows.push(navRow);
   }
 
+  const isGroup = Boolean(params.isGroup);
   rows.push([
-    btnPrimary("🦆 باز کردن در استودیو", { web_app: { url: params.duckUrl } }),
-    btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" }),
+    btnPrimary("🦆 باز کردن در استودیو", studioAction(params.duckUrl, isGroup)),
+    isGroup
+      ? btnGlass("✖️ بستن", { callback_data: "nav:close" })
+      : btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" }),
   ]);
 
   return { text, replyMarkup: { inline_keyboard: rows } };
@@ -398,6 +418,7 @@ export function buildTemplateDetailScreen(params: {
   duckUrl: string;
   backCat: GalleryCategory;
   backPage: number;
+  isGroup?: boolean;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const t = params.template;
   const pc = t.previewColors;
@@ -424,7 +445,7 @@ export function buildTemplateDetailScreen(params: {
     text: lines.join("\n"),
     replyMarkup: {
       inline_keyboard: [
-        [btnPrimary("🎨 اعمال روی پک اردک در استودیو", { web_app: { url: params.duckUrl } })],
+        [btnPrimary("🎨 اعمال روی پک اردک در استودیو", studioAction(params.duckUrl, Boolean(params.isGroup)))],
         [
           btnGlass("📤 اشتراک این تم", { switch_inline_query: t.shortLabel || t.name }),
           btnGlass("↩️ برگشت به گالری", { callback_data: `nav:ducks:${params.backCat}:${params.backPage}` }),
@@ -464,12 +485,103 @@ export function buildStickerActionKeyboard(params: {
   return { inline_keyboard: rows };
 }
 
-export function buildRecoloredStickerKeyboard(studioUrl: string): TelegramInlineKeyboardMarkup {
+export function buildRecoloredStickerKeyboard(
+  studioUrl: string,
+  isGroup = false
+): TelegramInlineKeyboardMarkup {
+  if (isGroup) {
+    return {
+      inline_keyboard: [
+        [
+          btnSuccess("🎲 رندوم بعدی", { callback_data: "rc:random" }),
+          btnPrimary("🎨 استودیو", { url: studioUrl }),
+        ],
+      ],
+    };
+  }
   return {
     inline_keyboard: [
       [
         btnSuccess("🎲 رنگ تصادفی دیگر", { callback_data: "rc:random" }),
         btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } }),
+      ],
+    ],
+  };
+}
+
+export function buildGroupWelcomeScreen(studioUrl: string): {
+  text: string;
+  replyMarkup: TelegramInlineKeyboardMarkup;
+} {
+  const text = [
+    "✨ <b>TGS Color Studio به گروه اضافه شد!</b>",
+    "<i>حالت ضداسپم فعال است — فقط روی دستورات صریح پاسخ می‌دهم.</i>",
+    "",
+    "<b>۳ دستور کاربردی در گروه (با Reply روی استیکر متحرک .tgs):</b>",
+    "• <code>/c آبسیدین</code> یا <code>/c کروم</code> یا <code>/c #FF2E63</code> — تغییر رنگ فوری",
+    "• <code>/r</code> — تولید نسخه تصادفی هماهنگ",
+    "• <code>/pack</code> — بررسی پک و ورود به استودیو",
+  ].join("\n");
+
+  return {
+    text,
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
+          btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
+        ],
+        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+      ],
+    },
+  };
+}
+
+export function buildGroupHelpScreen(studioUrl: string): {
+  text: string;
+  replyMarkup: TelegramInlineKeyboardMarkup;
+} {
+  const text = [
+    "🎨 <b>راهنمای استفاده از TGS Color Studio در گروه</b>",
+    "",
+    "روی هر <b>استیکر متحرک (.tgs)</b> ریپلای کن و یکی از این‌ها را بفرست:",
+    "• <code>/c</code> — باز کردن انتخابگر سریع رنگ",
+    "• <code>/c آبسیدین</code> یا <code>/c سایبرپانک</code> — اعمال یکی از ۵۵ قالب",
+    "• <code>/c #FF2E63</code> — تغییر رنگ با کد Hex دلخواه",
+    "• <code>/r</code> — رنگ‌آمیزی تصادفی فوری",
+    "• <code>/pack</code> — دریافت لینک رنگ‌آمیزی کل پک در استودیو",
+  ].join("\n");
+
+  return {
+    text,
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
+          btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
+        ],
+        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+      ],
+    },
+  };
+}
+
+export function buildGroupQuickPickerKeyboard(studioUrl: string): TelegramInlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        btnGlass("🖤 آبسیدین", { callback_data: "rc:obsidian" }),
+        btnGlass("🪞 کروم", { callback_data: "rc:chrome" }),
+        btnGlass("🤍 سفید", { callback_data: "rc:white" }),
+      ],
+      [
+        btnGlass("💚 لایم", { callback_data: "rc:lime" }),
+        btnGlass("⚡ سایبرپانک", { callback_data: "rc:cyber" }),
+        btnSuccess("🎲 تصادفی", { callback_data: "rc:random" }),
+      ],
+      [
+        btnPrimary("🎨 باز کردن در استودیو", { url: studioUrl }),
+        btnGlass("✖️ بستن", { callback_data: "nav:close" }),
       ],
     ],
   };

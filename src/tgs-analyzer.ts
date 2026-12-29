@@ -749,3 +749,88 @@ export function recolorLottieRandom(
   });
   return { lottie: cloned, mutations, hueShift: shift };
 }
+
+/**
+ * Recolors a Lottie document cleanly around a single user-supplied Hex color (e.g. /c #FF2E63).
+ * Preserves Utya Duck beak/eyes when detected, or maps chromatic tones along a contrast-safe ramp.
+ */
+export function recolorLottieWithHex(
+  originalLottie: Record<string, unknown>,
+  rawHex: string
+): { lottie: Record<string, unknown>; mutations: number; hex: string } {
+  const baseHex = normalizeHex(rawHex);
+  const { r, g, b } = hexToRgb(baseHex);
+  const { h, s, l } = rgbToHsl(r, g, b);
+
+  const isDark = l < 32;
+  const isVeryLight = l > 86;
+  const strokeHex = isDark
+    ? hslToHex(h, Math.min(100, s + 8), Math.min(72, l + 34))
+    : isVeryLight
+      ? hslToHex(h, Math.min(35, s + 8), Math.max(48, l - 26))
+      : hslToHex((h + 6) % 360, Math.min(100, s + 6), Math.max(14, l - 24));
+  const shadowHex = isDark
+    ? hslToHex(h, s, Math.max(8, l - 8))
+    : hslToHex((h + 10) % 360, Math.min(100, s + 4), Math.max(18, l - 13));
+  const hiHex = isVeryLight
+    ? "#FFFFFF"
+    : hslToHex((h - 6 + 360) % 360, Math.max(8, s - 8), Math.min(96, l + 16));
+
+  const stats = extractLottieColorStats(originalLottie);
+  const hasDuckYellow = Boolean(findNearColor(stats, UTYA_SOURCE.body, 22));
+
+  const syntheticTemplate: GlobalTemplate = {
+    id: `hex_${baseHex.slice(1).toLowerCase()}`,
+    name: `رنگ ${baseHex}`,
+    group: "Custom Hex",
+    description: `تغییر رنگ فوری با کد ${baseHex}`,
+    mode: hasDuckYellow ? "exact" : "palette",
+    defaultTolerance: 3,
+    mappings: hasDuckYellow
+      ? [
+          { id: "hx_body", source: UTYA_SOURCE.body, target: baseHex, tolerance: 3, enabled: true },
+          { id: "hx_stroke", source: UTYA_SOURCE.stroke, target: strokeHex, tolerance: 3, enabled: true },
+          { id: "hx_hi", source: UTYA_SOURCE.highlight, target: hiHex, tolerance: 3, enabled: true },
+        ]
+      : [],
+    palette: [strokeHex, shadowHex, baseHex, hiHex],
+    isGlobal: true,
+    createdAt: Date.now(),
+  };
+
+  const res = recolorLottieWithTemplate(originalLottie, syntheticTemplate);
+  return { lottie: res.lottie, mutations: res.mutations, hex: baseHex };
+}
+
+/** Fuzzy Persian/English matcher against global templates & presets for /c <query>. */
+export function findBestTemplateMatch(
+  templates: GlobalTemplate[],
+  rawQuery: string
+): GlobalTemplate | null {
+  const norm = (s: string | undefined): string =>
+    (s || "")
+      .toLowerCase()
+      .replace(/ي/g, "ی")
+      .replace(/ك/g, "ک")
+      .replace(/[\u200c\s]+/g, " ")
+      .trim();
+
+  const q = norm(rawQuery);
+  if (!q) return null;
+
+  for (const t of templates) {
+    const sl = norm(t.shortLabel);
+    const nm = norm(t.name);
+    if (sl === q || nm === q || nm === `اردک ${q}`) return t;
+  }
+  for (const t of templates) {
+    const sl = norm(t.shortLabel);
+    const nm = norm(t.name);
+    if ((sl && sl.includes(q)) || nm.includes(q)) return t;
+  }
+  for (const t of templates) {
+    const hay = norm(`${t.id} ${t.description}`);
+    if (hay.includes(q)) return t;
+  }
+  return null;
+}

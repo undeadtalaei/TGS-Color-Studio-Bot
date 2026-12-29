@@ -3,6 +3,7 @@ export interface AppEnv {
   BOT_USERNAME?: string;
   WEBHOOK_SECRET?: string;
   MINI_APP_URL?: string;
+  MINI_APP_DIRECT_URL?: string;
   PUBLIC_API_URL?: string;
   ALLOWED_ORIGINS?: string;
   INIT_DATA_MAX_AGE_SEC?: string;
@@ -67,7 +68,8 @@ export interface TelegramDocument {
 
 export interface TelegramMessage {
   message_id: number;
-  chat: { id: number; type: string };
+  message_thread_id?: number;
+  chat: { id: number; type: string; title?: string };
   from?: TelegramUser;
   text?: string;
   caption?: string;
@@ -92,11 +94,25 @@ export interface TelegramCallbackQuery {
   data?: string;
 }
 
+export interface TelegramChatMember {
+  status: "creator" | "administrator" | "member" | "restricted" | "left" | "kicked";
+  user: TelegramUser;
+}
+
+export interface TelegramChatMemberUpdated {
+  chat: { id: number; type: string; title?: string };
+  from: TelegramUser;
+  date: number;
+  old_chat_member: TelegramChatMember;
+  new_chat_member: TelegramChatMember;
+}
+
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
   inline_query?: TelegramInlineQuery;
   callback_query?: TelegramCallbackQuery;
+  my_chat_member?: TelegramChatMemberUpdated;
 }
 
 export interface GlobalTemplateMapping {

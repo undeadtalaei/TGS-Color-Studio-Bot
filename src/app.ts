@@ -12,16 +12,19 @@ import {
   normalizeHex,
   parseAdminTemplateIntent,
   recolorLottieRandom,
+  recolorLottieWithHex,
   recolorLottieWithTemplate,
 } from "./tgs-analyzer.js";
 import {
   ADMIN_BOT_COMMANDS,
   DEFAULT_BOT_COMMANDS,
+  GROUP_BOT_COMMANDS,
   QUICK_RECOLOR_PRESETS,
   buildAdminConfirmDeleteScreen,
   buildAdminHomeScreen,
   buildAdminListScreen,
   buildDuckGalleryScreen,
+  buildGroupWelcomeScreen,
   buildHelpScreen,
   buildHomeScreen,
   buildQuickPacksScreen,
@@ -46,6 +49,7 @@ import {
   answerInlineQuery,
   buildUniqueSetName,
   createNewStickerSet,
+  deleteMessage,
   escapeHtml,
   extractPackNameFromText,
   fetchTelegramFileStream,
@@ -83,6 +87,7 @@ type AppVariables = {
 export interface CreateAppOptions {
   fetchImpl?: FetchLike;
   floodPaceMs?: number;
+  groupCooldownMs?: number;
 }
 
 function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppEnv {
@@ -172,6 +177,8 @@ function formatTemplateSummaryHtml(tpl: GlobalTemplate): string {
 export function createApp(options: CreateAppOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const floodPaceMs = options.floodPaceMs ?? 420;
+  const groupCooldownMs = options.groupCooldownMs ?? 6000;
+  const groupCooldownMap = new Map<string, number>();
 
   const app = new Hono<{ Bindings: AppEnv; Variables: AppVariables }>();
 
@@ -196,7 +203,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.0.0",
+      version: "2.1.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -236,7 +243,8 @@ export function createApp(options: CreateAppOptions = {}) {
       await setTelegramWebhook(env.BOT_TOKEN, { url: webhookUrl, secretToken: env.WEBHOOK_SECRET }, fetchImpl);
       await setTelegramMenuButton(env.BOT_TOKEN, { text: "🎨 TGS Studio", url: menuUrl }, fetchImpl);
       try {
-        await setMyCommands(env.BOT_TOKEN, DEFAULT_BOT_COMMANDS, undefined, fetchImpl);
+        await setMyCommands(env.BOT_TOKEN, DEFAULT_BOT_COMMANDS, { type: "all_private_chats" }, fetchImpl);
+        await setMyCommands(env.BOT_TOKEN, GROUP_BOT_COMMANDS, { type: "all_group_chats" }, fetchImpl);
         const adminIds = (env.ADMIN_IDS || "")
           .split(",")
           .map((s) => Number(s.trim()))
@@ -296,7 +304,53 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.0.0";
+    const botVersion = "2.1.0";
+    const isGroupChat = (chat?: { type?: string }): boolean =>
+      chat?.type === "group" || chat?.type === "supergroup";
+
+    const getBotDeepLink = async (startPayload?: string): Promise<string> => {
+      const uname = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
+        () => (env.BOT_USERNAME || "").replace(/^@/, "")
+      );
+      if (!uname) return buildMiniAppLink(miniAppBase, apiOrigin);
+      return startPayload ? `${TME_BASE}/${uname}?start=${encodeURIComponent(startPayload)}` : `${TME_BASE}/${uname}`;
+    };
+
+    const checkGroupCooldown = (chatIdKey: number, userIdKey: number): number => {
+      if (groupCooldownMs <= 0) return 0;
+      const key = `${chatIdKey}:${userIdKey}`;
+      const now = Date.now();
+      const until = groupCooldownMap.get(key) || 0;
+      if (until > now) return Math.ceil((until - now) / 1000);
+      groupCooldownMap.set(key, now + groupCooldownMs);
+      if (groupCooldownMap.size > 2000) {
+        for (const [k, v] of groupCooldownMap) {
+          if (v <= now) groupCooldownMap.delete(k);
+        }
+      }
+      return 0;
+    };
+
+    if (update.my_chat_member) {
+      const mcm = update.my_chat_member;
+      const oldSt = mcm.old_chat_member?.status;
+      const newSt = mcm.new_chat_member?.status;
+      const joined =
+        isGroupChat(mcm.chat) &&
+        (oldSt === "left" || oldSt === "kicked") &&
+        (newSt === "member" || newSt === "administrator");
+      if (joined) {
+        try {
+          const deepLink = await getBotDeepLink();
+          const welcome = buildGroupWelcomeScreen(deepLink);
+          await sendMessage(env.BOT_TOKEN, mcm.chat.id, welcome.text, welcome.replyMarkup, fetchImpl);
+          return c.json({ ok: true, handled: "group_welcome", chat_id: mcm.chat.id });
+        } catch {
+          return c.json({ ok: true, handled: "group_welcome_skipped" });
+        }
+      }
+      return c.json({ ok: true, handled: "my_chat_member_ignored" });
+    }
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -412,6 +466,8 @@ export function createApp(options: CreateAppOptions = {}) {
       const fromId = cq.from?.id;
       const chatIdCb = cq.message?.chat?.id || fromId;
       const msgIdCb = cq.message?.message_id;
+      const threadIdCb = cq.message?.message_thread_id;
+      const cbIsGroup = isGroupChat(cq.message?.chat);
       const cbIsAdmin = isAdminUser(env, fromId);
       const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
       const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
@@ -420,6 +476,14 @@ export function createApp(options: CreateAppOptions = {}) {
         if (data === "nav:noop") {
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
           return c.json({ ok: true, handled: "nav_noop" });
+        }
+
+        if (data === "nav:close") {
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          if (msgIdCb) {
+            await deleteMessage(env.BOT_TOKEN, chatIdCb, msgIdCb, fetchImpl);
+          }
+          return c.json({ ok: true, handled: "nav_close" });
         }
 
         if (data === "nav:home") {
@@ -439,7 +503,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
         if (data === "nav:help") {
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
-          await sendOrEdit(chatIdCb, msgIdCb, buildHelpScreen(launchUrl));
+          const groupDeepLink = cbIsGroup ? await getBotDeepLink() : undefined;
+          await sendOrEdit(chatIdCb, msgIdCb, buildHelpScreen(launchUrl, { isGroup: cbIsGroup, groupDeepLink }));
           return c.json({ ok: true, handled: "nav_help" });
         }
 
@@ -462,11 +527,14 @@ export function createApp(options: CreateAppOptions = {}) {
             catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
           }));
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          const groupDuckLink = cbIsGroup ? await getBotDeepLink("pack_UtyaDuck") : undefined;
           const screen = buildDuckGalleryScreen({
             allTemplates: catalog.templates,
             cat,
             page,
             duckUrl,
+            isGroup: cbIsGroup,
+            groupDuckLink,
           });
           await sendOrEdit(chatIdCb, msgIdCb, screen);
           return c.json({ ok: true, handled: "nav_ducks", cat, page });
@@ -486,15 +554,27 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "nav_tpl_missing" });
           }
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          const groupDuckLink = cbIsGroup ? await getBotDeepLink("pack_UtyaDuck") : undefined;
           await sendOrEdit(
             chatIdCb,
             msgIdCb,
-            buildTemplateDetailScreen({ template: tpl, duckUrl, backCat, backPage })
+            buildTemplateDetailScreen({ template: tpl, duckUrl, backCat, backPage, isGroup: cbIsGroup, groupDuckLink })
           );
           return c.json({ ok: true, handled: "nav_tpl", template_id: tpl.id });
         }
 
         if (data.startsWith("rc:")) {
+          if (cbIsGroup) {
+            const waitSec = checkGroupCooldown(chatIdCb, fromId);
+            if (waitSec > 0) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: `⏳ لطفاً ${waitSec} ثانیه صبر کن (ضداسپم گروه)` },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "group_cooldown", wait_sec: waitSec });
+            }
+          }
           const presetKey = data.slice(3).trim();
           const sourceMsg = cq.message?.reply_to_message || cq.message;
           const targetTgs = extractTgsFileFromMessage(sourceMsg);
@@ -516,7 +596,7 @@ export function createApp(options: CreateAppOptions = {}) {
             { callbackQueryId: cq.id, text: "⚡ در حال رنگ‌آمیزی فوری استیکر..." },
             fetchImpl
           );
-          await sendChatAction(env.BOT_TOKEN, chatIdCb, "choose_sticker", fetchImpl);
+          await sendChatAction(env.BOT_TOKEN, chatIdCb, "choose_sticker", fetchImpl, threadIdCb);
 
           const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
           if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
@@ -559,6 +639,9 @@ export function createApp(options: CreateAppOptions = {}) {
           const replyId = cq.message?.reply_to_message?.message_id || cq.message?.message_id;
           const emoji = sourceMsg?.sticker?.emoji || "✨";
 
+          const groupDeepLink = cbIsGroup
+            ? await getBotDeepLink(sourceMsg?.sticker?.set_name ? `pack_${sourceMsg.sticker.set_name}` : undefined)
+            : undefined;
           await sendSticker(
             env.BOT_TOKEN,
             {
@@ -566,7 +649,8 @@ export function createApp(options: CreateAppOptions = {}) {
               bytes: outBytes,
               emoji,
               replyToMessageId: replyId,
-              replyMarkup: buildRecoloredStickerKeyboard(studioUrl),
+              messageThreadId: threadIdCb,
+              replyMarkup: buildRecoloredStickerKeyboard(studioUrl, { isGroup: cbIsGroup, groupDeepLink }),
             },
             fetchImpl
           );
@@ -699,8 +783,189 @@ export function createApp(options: CreateAppOptions = {}) {
       const text = (msg.text || msg.caption || "").trim();
       const senderId = msg.from?.id || chatId;
       const senderIsAdmin = isAdminUser(env, senderId);
+      const inGroup = isGroupChat(msg.chat);
+      const threadId = msg.message_thread_id;
       const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
       const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
+
+      if (inGroup) {
+        const cmdColorMatch = text.match(/^\/c(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
+        const cmdRandomMatch = text.match(/^\/(r|random)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i);
+        const cmdPackMatch = text.match(/^\/pack(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
+        const cmdDuckMatch = text.match(/^\/(duck|tpls|templates)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i);
+        const cmdHelpMatch = text.match(/^\/(help|start)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i);
+
+        if (!cmdColorMatch && !cmdRandomMatch && !cmdPackMatch && !cmdDuckMatch && !cmdHelpMatch) {
+          return c.json({ ok: true, handled: "ignored_group_message" });
+        }
+
+        if (cmdHelpMatch) {
+          const deepLink = await getBotDeepLink();
+          const screen = buildHelpScreen(launchUrl, { isGroup: true, groupDeepLink: deepLink });
+          await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "group_help" });
+        }
+
+        if (cmdDuckMatch) {
+          const [{ catalog }, groupDuckLink] = await Promise.all([
+            readGlobalCatalog(env, fetchImpl).catch(() => ({
+              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+            })),
+            getBotDeepLink("pack_UtyaDuck"),
+          ]);
+          const screen = buildDuckGalleryScreen({
+            allTemplates: catalog.templates,
+            cat: "all",
+            page: 0,
+            duckUrl,
+            isGroup: true,
+            groupDuckLink,
+          });
+          await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "group_duck_gallery", count: catalog.templates.length });
+        }
+
+        if (cmdPackMatch) {
+          const arg = (cmdPackMatch[1] || "").trim();
+          const setName =
+            msg.reply_to_message?.sticker?.set_name ||
+            (arg ? extractPackNameFromText(arg) : null);
+          if (!setName) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "📦 برای بررسی و رنگ‌آمیزی یک پک، روی یک <b>استیکر متحرک</b> ریپلای کن و بزن <code>/pack</code> یا بنویس: <code>/pack UtyaDuck</code>",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "group_pack_usage" });
+          }
+          const pack = await getStickerSet(env.BOT_TOKEN, setName, fetchImpl);
+          const animatedCount = (pack.stickers || []).filter((s) => s.is_animated).length;
+          if (animatedCount === 0) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              `پک <b>${escapeHtml(pack.title)}</b> استیکر متحرک (.tgs) ندارد.`,
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "group_pack_empty" });
+          }
+          const deepLink = await getBotDeepLink(`pack_${pack.name}`);
+          const kindLabel = pack.sticker_type === "custom_emoji" ? "ایموجی کاستوم متحرک" : "استیکر متحرک";
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `📦 <b>${escapeHtml(pack.title)}</b>\nتعداد: <b>${animatedCount}</b> ${kindLabel} (.tgs)`,
+            {
+              inline_keyboard: [
+                [btnPrimary(`🎨 رنگ‌آمیزی کل پک (${animatedCount})`, { url: deepLink })],
+                [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+              ],
+            },
+            fetchImpl,
+            { replyToMessageId: msg.message_id, messageThreadId: threadId }
+          );
+          return c.json({ ok: true, handled: "group_pack", set_name: pack.name, animated_count: animatedCount });
+        }
+
+        const targetTgs = extractTgsFileFromMessage(msg.reply_to_message) || extractTgsFileFromMessage(msg);
+        if (!targetTgs) {
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            "🎨 برای تغییر رنگ فوری، روی یک <b>استیکر متحرک (.tgs)</b> ریپلای کن و بنویس:\n<code>/c آبسیدین</code> یا <code>/c #FF2E63</code> یا <code>/r</code>",
+            { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+            fetchImpl,
+            { replyToMessageId: msg.message_id, messageThreadId: threadId }
+          );
+          return c.json({ ok: true, handled: "group_recolor_usage" });
+        }
+
+        const waitSec = checkGroupCooldown(chatId, senderId);
+        if (waitSec > 0) {
+          return c.json({ ok: true, handled: "group_cooldown", wait_sec: waitSec });
+        }
+
+        await sendChatAction(env.BOT_TOKEN, chatId, "choose_sticker", fetchImpl, threadId);
+        const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
+        if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
+        const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+        if (!upstream.ok) throw new Error(`خطای دانلود فایل (${upstream.status})`);
+        const rawBytes = new Uint8Array(await upstream.arrayBuffer());
+        const lottie = await decompressTgsToLottie(rawBytes);
+
+        let outLottie: Record<string, unknown>;
+        let modeUsed = "random";
+        const queryArg = (cmdColorMatch?.[1] || "").trim();
+
+        if (cmdRandomMatch || !queryArg) {
+          const res = recolorLottieRandom(lottie);
+          outLottie = res.lottie;
+          modeUsed = `random_${res.hueShift}`;
+        } else if (isValidHex(queryArg)) {
+          const res = recolorLottieWithHex(lottie, queryArg);
+          outLottie = res.lottie;
+          modeUsed = `hex_${res.targetHex}`;
+        } else {
+          const qLower = queryArg.toLowerCase();
+          const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+            catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+          }));
+          const foundTpl =
+            catalog.templates.find((t) =>
+              `${t.name} ${t.shortLabel || ""} ${t.id}`.toLowerCase().includes(qLower)
+            ) ||
+            QUICK_RECOLOR_PRESETS.find((p) =>
+              p.key === qLower || p.matchKeywords.some((kw) => kw.toLowerCase().includes(qLower) || qLower.includes(kw.toLowerCase()))
+            )?.fallback;
+
+          if (!foundTpl) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              `قالبی با نام «<b>${escapeHtml(queryArg)}</b>» پیدا نشد.\nمی‌تونی کد رنگ مثل <code>/c #FF2E63</code> بدی یا با <code>/duck</code> لیست ۵۵ قالب را ببینی.`,
+              { inline_keyboard: [[btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }), btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "group_template_not_found", query: queryArg });
+          }
+          const res = recolorLottieWithTemplate(lottie, foundTpl);
+          outLottie = res.lottie;
+          modeUsed = `tpl_${foundTpl.id}`;
+        }
+
+        const outBytes = await compressLottieToTgs(outLottie);
+        const sourceSticker = msg.reply_to_message?.sticker || msg.sticker;
+        const groupDeepLink = await getBotDeepLink(
+          sourceSticker?.set_name ? `pack_${sourceSticker.set_name}` : undefined
+        );
+        const replyTargetId = msg.reply_to_message?.message_id || msg.message_id;
+
+        await sendSticker(
+          env.BOT_TOKEN,
+          {
+            chatId,
+            bytes: outBytes,
+            emoji: sourceSticker?.emoji || "✨",
+            replyToMessageId: replyTargetId,
+            messageThreadId: threadId,
+            replyMarkup: buildRecoloredStickerKeyboard(groupDeepLink, { isGroup: true, groupDeepLink }),
+          },
+          fetchImpl
+        );
+        return c.json({ ok: true, handled: "group_instant_recolor", mode: modeUsed, bytes: outBytes.byteLength });
+      }
 
       if (/^\/myid(\s|@|$)/i.test(text)) {
         await sendMessage(

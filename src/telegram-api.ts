@@ -142,7 +142,7 @@ export async function sendMessage(
   text: string,
   replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>,
   fetchImpl: FetchLike = fetch,
-  options?: { replyToMessageId?: number }
+  options?: { replyToMessageId?: number; messageThreadId?: number }
 ): Promise<void> {
   const body: Record<string, unknown> = {
     chat_id: chatId,
@@ -151,6 +151,7 @@ export async function sendMessage(
     disable_web_page_preview: true,
   };
   if (replyMarkup) body.reply_markup = replyMarkup;
+  if (options?.messageThreadId) body.message_thread_id = options.messageThreadId;
   if (options?.replyToMessageId) {
     body.reply_parameters = { message_id: options.replyToMessageId, allow_sending_without_reply: true };
   }
@@ -191,12 +192,34 @@ export async function sendChatAction(
   botToken: string,
   chatId: number,
   action: "typing" | "choose_sticker" | "upload_document",
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  messageThreadId?: number
 ): Promise<void> {
   try {
-    await callTelegramApi(botToken, "sendChatAction", { chat_id: chatId, action }, fetchImpl);
+    const body: Record<string, unknown> = { chat_id: chatId, action };
+    if (messageThreadId) body.message_thread_id = messageThreadId;
+    await callTelegramApi(botToken, "sendChatAction", body, fetchImpl);
   } catch {
     // Non-fatal visual status hint
+  }
+}
+
+export async function deleteMessage(
+  botToken: string,
+  chatId: number,
+  messageId: number,
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  try {
+    await callTelegramApi<boolean>(
+      botToken,
+      "deleteMessage",
+      { chat_id: chatId, message_id: messageId },
+      fetchImpl
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -207,12 +230,14 @@ export async function sendSticker(
     bytes: Uint8Array;
     emoji?: string;
     replyToMessageId?: number;
+    messageThreadId?: number;
     replyMarkup?: TelegramInlineKeyboardMarkup | Record<string, unknown>;
   },
   fetchImpl: FetchLike = fetch
 ): Promise<boolean> {
   const fd = new FormData();
   fd.append("chat_id", String(params.chatId));
+  if (params.messageThreadId) fd.append("message_thread_id", String(params.messageThreadId));
   const blob = new Blob([params.bytes as BlobPart], { type: "application/x-tgsticker" });
   fd.append("sticker", blob, "recolored.tgs");
   if (params.emoji) fd.append("emoji", sanitizeEmoji(params.emoji));
@@ -390,7 +415,7 @@ export async function setTelegramWebhook(
 ): Promise<boolean> {
   const body: Record<string, unknown> = {
     url: params.url,
-    allowed_updates: ["message", "inline_query", "callback_query"],
+    allowed_updates: ["message", "inline_query", "callback_query", "my_chat_member"],
     drop_pending_updates: true,
   };
   if (params.secretToken) body.secret_token = params.secretToken;

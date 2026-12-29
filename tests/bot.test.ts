@@ -802,3 +802,166 @@ describe("Bot UX v2.0.0 — Colored Glass Buttons, Single-Message Navigation & I
     expect(stickerSent).toBe(true);
   });
 });
+
+describe("Group & Supergroup Mode v2.1.0 — Zero-Spam, Direct Links, Topics, /c #HEX & Welcome", () => {
+  it("silently ignores regular messages and random stickers in groups (Zero-Spam)", async () => {
+    const calls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+
+    const r1 = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 950,
+          message: { message_id: 1, chat: { id: -100123456, type: "supergroup", title: "Test Group" }, from: { id: 88, first_name: "Reza" }, text: "سلام بچه‌ها چطورید" },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(r1.status).toBe(200);
+    expect(((await r1.json()) as { handled: string }).handled).toBe("ignored_group_message");
+    expect(calls.length).toBe(0);
+  });
+
+  it("handles /c #FF2E63 reply in a forum topic with message_thread_id and url (no web_app) buttons", async () => {
+    const sampleLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [{ ty: 4, nm: "Body", shapes: [{ ty: "fl", c: { a: 0, k: [1, 0.8353, 0.1529, 1] } }] }],
+    };
+    const cs = new CompressionStream("gzip");
+    const w = cs.writable.getWriter();
+    await w.write(new TextEncoder().encode(JSON.stringify(sampleLottie)));
+    await w.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let stickerThreadId = "";
+    let stickerMarkupRaw = "";
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "g_stk", file_path: "stickers/g.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot") && url.includes("stickers/g.tgs")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendSticker") && init?.body instanceof FormData) {
+        stickerThreadId = String(init.body.get("message_thread_id") || "");
+        stickerMarkupRaw = String(init.body.get("reply_markup") || "");
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 500 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const res = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 951,
+          message: {
+            message_id: 50,
+            message_thread_id: 42,
+            chat: { id: -100999, type: "supergroup", title: "Design Forum" },
+            from: { id: 88, first_name: "Reza" },
+            text: "/c #FF2E63",
+            reply_to_message: {
+              message_id: 49,
+              chat: { id: -100999, type: "supergroup" },
+              sticker: {
+                file_id: "g_stk",
+                file_unique_id: "gu1",
+                type: "regular",
+                width: 512,
+                height: 512,
+                is_animated: true,
+                is_video: false,
+                emoji: "🦆",
+                set_name: "UtyaDuck",
+              },
+            },
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ok: boolean; handled: string; mode: string };
+    expect(json.ok).toBe(true);
+    expect(json.handled).toBe("group_instant_recolor");
+    expect(json.mode).toBe("hex_#FF2E63");
+    expect(stickerThreadId).toBe("42");
+    expect(stickerMarkupRaw).not.toContain("web_app");
+    expect(stickerMarkupRaw).toContain("?start=pack_UtyaDuck");
+  });
+
+  it("sends a clean group welcome card on my_chat_member join and deletes menus on nav:close", async () => {
+    const calledMethods: string[] = [];
+    let welcomeBody = "";
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = url.split("/").pop() || "";
+      calledMethods.push(method);
+      if (method === "sendMessage" && typeof init?.body === "string") {
+        welcomeBody = init.body;
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const joinRes = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 952,
+          my_chat_member: {
+            chat: { id: -100777, type: "supergroup", title: "Friends" },
+            from: { id: 1, first_name: "Owner" },
+            date: 1700000000,
+            old_chat_member: { status: "left", user: { id: 999, is_bot: true, first_name: "Bot" } },
+            new_chat_member: { status: "member", user: { id: 999, is_bot: true, first_name: "Bot" } },
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(joinRes.status).toBe(200);
+    expect(((await joinRes.json()) as { handled: string }).handled).toBe("group_welcome");
+    expect(welcomeBody).not.toContain("web_app");
+
+    const closeRes = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+        body: JSON.stringify({
+          update_id: 953,
+          callback_query: {
+            id: "cb_close",
+            from: { id: 88, first_name: "Reza" },
+            message: { message_id: 77, chat: { id: -100777, type: "supergroup" } },
+            data: "nav:close",
+          },
+        }),
+      },
+      TEST_ENV
+    );
+    expect(closeRes.status).toBe(200);
+    expect(calledMethods).toContain("deleteMessage");
+  });
+});

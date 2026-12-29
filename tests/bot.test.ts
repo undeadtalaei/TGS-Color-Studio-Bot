@@ -1252,3 +1252,222 @@ describe("Group & Supergroup Mode Phase 2 (v2.2.0) — /gsettings, /settheme & C
     expect(j3.set_name).toBe(j1.set_name);
   });
 });
+
+describe("Pack Anatomy Brain & Natural Recoloring (v2.3.0)", () => {
+  it("protects eyes, blush, mouth, and props instead of turning the entire sticker green on unknown packs", async () => {
+    const bunnyLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          ty: 4,
+          nm: "BunnyBody",
+          shapes: [
+            { ty: "fl", nm: "BodyFill", c: { a: 0, k: [0.38, 0.72, 0.96, 1] } }, // #61B8F5 sky blue body
+            { ty: "st", nm: "BodyStroke", c: { a: 0, k: [0.11, 0.36, 0.62, 1] } }, // #1C5C9E dark blue outline
+            { ty: "fl", nm: "BodyFill2", c: { a: 0, k: [0.38, 0.72, 0.96, 1] } },
+          ],
+        },
+        {
+          ty: 4,
+          nm: "FaceDetails",
+          shapes: [
+            { ty: "fl", nm: "EyePupil", c: { a: 0, k: [0, 0, 0, 1] } }, // #000000 protected
+            { ty: "fl", nm: "EyeWhite", c: { a: 0, k: [1, 1, 1, 1] } }, // #FFFFFF protected
+            { ty: "fl", nm: "CheekBlush", c: { a: 0, k: [0.98, 0.44, 0.52, 1] } }, // #FA7085 pink cheek -> MUST STAY PINK!
+          ],
+        },
+      ],
+    };
+
+    const { analyzePackAnatomy, recolorLottieWithTemplate } = await import("../src/tgs-analyzer.js");
+    const profile = analyzePackAnatomy([bunnyLottie], { setName: "BlueBunny", title: "Blue Bunny" });
+    const bodyPart = profile.parts.find((p) => p.hex === "#61B8F5");
+    const cheekPart = profile.parts.find((p) => p.hex === "#FA7085");
+    const eyePart = profile.parts.find((p) => p.hex === "#000000");
+
+    expect(bodyPart?.role).toBe("body");
+    expect(cheekPart?.role).toBe("protected");
+    expect(eyePart?.role).toBe("protected");
+
+    const limeTemplate = {
+      id: "cpt_global_duck_v10_cyber_neon_lime",
+      name: "اردک نئون لایم",
+      group: "🦆 اردک (Utya Duck)",
+      description: "لایم",
+      mode: "exact" as const,
+      defaultTolerance: 3,
+      previewColors: {
+        body: "#A3E635",
+        stroke: "#3F6212",
+        highlight: "#ECFCCB",
+        beak: "#84CC16",
+        beakStroke: "#365314",
+        beakHighlight: "#D9F99D",
+        mouth: "#1A2E05",
+      },
+      mappings: [
+        { id: "m1", source: "#FFD527", target: "#A3E635", tolerance: 3, enabled: true },
+        { id: "m2", source: "#FA9016", target: "#3F6212", tolerance: 3, enabled: true },
+      ],
+      palette: [],
+      isGlobal: true as const,
+      createdAt: 1,
+    };
+
+    const { lottie: out, mutations } = recolorLottieWithTemplate(bunnyLottie, limeTemplate, profile);
+    expect(mutations).toBeGreaterThan(0);
+    const faceShapes = ((out.layers as Array<{ shapes: Array<{ nm: string; c: { k: number[] } }> }>)[1]).shapes;
+    const cheekOut = faceShapes.find((s) => s.nm === "CheekBlush")!.c.k;
+    // Pink cheek MUST NOT have turned green!
+    expect(cheekOut[0]).toBeCloseTo(0.98, 2);
+    expect(cheekOut[1]).toBeCloseTo(0.44, 2);
+  });
+
+  it("lets admin run /learn <pack>, cycle a color role, live-test, save to assets/pack-profiles.json, and serves /api/public/profiles", async () => {
+    const sampleLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [
+        {
+          ty: 4,
+          nm: "CatBody",
+          shapes: [
+            { ty: "fl", nm: "Fur", c: { a: 0, k: [0.95, 0.62, 0.28, 1] } },
+            { ty: "st", nm: "Outline", c: { a: 0, k: [0.55, 0.28, 0.10, 1] } },
+            { ty: "fl", nm: "Eye", c: { a: 0, k: [0, 0, 0, 1] } },
+          ],
+        },
+      ],
+    };
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(sampleLottie)));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let savedProfilesB64: string | null = null;
+    let testStickerSent = false;
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com") && url.includes("pack-profiles.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          savedProfilesB64 = (JSON.parse(String(init?.body || "{}")) as { content: string }).content;
+          return new Response(JSON.stringify({ content: { sha: "sha_prof_2" } }), { status: 200 });
+        }
+        if (!savedProfilesB64) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+        return new Response(JSON.stringify({ sha: "sha_prof_1", content: savedProfilesB64 }), { status: 200 });
+      }
+      if (url.includes("/getStickerSet")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              name: "GingerCatPack",
+              title: "Ginger Cat",
+              sticker_type: "regular",
+              stickers: [
+                { file_id: "cat_1", file_unique_id: "c1", type: "regular", width: 512, height: 512, is_animated: true, is_video: false, emoji: "🐱" },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "cat_1", file_path: "stickers/cat.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendSticker")) {
+        testStickerSent = true;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 700 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const postWh = (payload: Record<string, unknown>) =>
+      app.request(
+        "https://api.tgsstudio.local/webhook",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+          body: JSON.stringify(payload),
+        },
+        TEST_ENV
+      );
+
+    // 1. Admin runs /learn GingerCatPack
+    const rLearn = await postWh({
+      update_id: 990,
+      message: {
+        message_id: 500,
+        chat: { id: 555001, type: "private" },
+        from: { id: 555001, first_name: "Taha", username: "UndeadTalaei" },
+        text: "/learn GingerCatPack",
+      },
+    });
+    const jLearn = (await rLearn.json()) as { handled: string; set_name: string; parts: number };
+    expect(jLearn.handled).toBe("learn_analyzed");
+    expect(jLearn.set_name).toBe("GingerCatPack");
+    expect(jLearn.parts).toBeGreaterThanOrEqual(3);
+
+    // 2. Admin cycles color #0 role
+    const rCyc = await postWh({
+      update_id: 991,
+      callback_query: {
+        id: "cb_l1",
+        from: { id: 555001, first_name: "Taha" },
+        message: { message_id: 501, chat: { id: 555001, type: "private" } },
+        data: "lrn:cyc:0",
+      },
+    });
+    expect(((await rCyc.json()) as { handled: string }).handled).toBe("learn_role_cycled");
+
+    // 3. Admin live-tests with obsidian
+    const rTest = await postWh({
+      update_id: 992,
+      callback_query: {
+        id: "cb_l2",
+        from: { id: 555001, first_name: "Taha" },
+        message: { message_id: 501, chat: { id: 555001, type: "private" } },
+        data: "lrn:test:obsidian",
+      },
+    });
+    expect(((await rTest.json()) as { handled: string }).handled).toBe("learn_test_sent");
+    expect(testStickerSent).toBe(true);
+
+    // 4. Admin saves profile to GitHub
+    const rSave = await postWh({
+      update_id: 993,
+      callback_query: {
+        id: "cb_l3",
+        from: { id: 555001, first_name: "Taha" },
+        message: { message_id: 501, chat: { id: 555001, type: "private" } },
+        data: "lrn:save",
+      },
+    });
+    const jSave = (await rSave.json()) as { handled: string; persisted: boolean };
+    expect(jSave.handled).toBe("learn_saved");
+    expect(jSave.persisted).toBe(true);
+    expect(savedProfilesB64).toBeTruthy();
+
+    // 5. Public endpoint serves learned profile without auth
+    const rPub = await app.request("https://api.tgsstudio.local/api/public/profiles", {}, TEST_ENV);
+    expect(rPub.status).toBe(200);
+    const jPub = (await rPub.json()) as { ok: boolean; profiles: Array<{ setName: string }> };
+    expect(jPub.ok).toBe(true);
+    expect(jPub.profiles.some((p) => p.setName === "GingerCatPack")).toBe(true);
+  });
+});

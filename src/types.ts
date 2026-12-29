@@ -213,3 +213,34 @@ export interface GroupSettingsStore {
   updatedAt: number;
   groups: Record<string, GroupSettings>;
 }
+
+export type AnatomyRole = "body" | "stroke" | "shadow" | "highlight" | "accent" | "protected";
+
+export interface PackColorPart {
+  hex: string;
+  role: AnatomyRole;
+  coverage: number;
+  fillCount: number;
+  strokeCount: number;
+  label?: string;
+}
+
+export interface PackProfile {
+  id: string;
+  setName: string;
+  title: string;
+  icon: string;
+  sampleCount: number;
+  parts: PackColorPart[];
+  fingerprint: string[];
+  preserveProps: boolean;
+  sampleFileId?: string;
+  learnedBy?: string;
+  updatedAt: number;
+}
+
+export interface PackProfilesCatalog {
+  version: number;
+  updatedAt: number;
+  profiles: PackProfile[];
+}

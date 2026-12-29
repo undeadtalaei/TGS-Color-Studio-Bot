@@ -1,7 +1,9 @@
 import type {
+  AnatomyRole,
   GlobalTemplate,
   GroupPackRecord,
   GroupSettings,
+  PackProfile,
   TelegramBotCommand,
   TelegramInlineKeyboardButton,
   TelegramInlineKeyboardMarkup,
@@ -54,6 +56,8 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
 export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
   ...DEFAULT_BOT_COMMANDS,
   { command: "admin", description: "پنل مدیریت ادمین" },
+  { command: "learn", description: "تحلیل و آموزش آناتومی یک پک به مغز ربات" },
+  { command: "packs", description: "مدیریت پک‌های شناخته‌شده در مغز ربات" },
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
@@ -465,6 +469,7 @@ export function buildStickerActionKeyboard(params: {
   primaryLabel: string;
   primaryUrl: string;
   hasInstantRecolor: boolean;
+  adminLearnSetName?: string;
 }): TelegramInlineKeyboardMarkup {
   const rows: TelegramInlineKeyboardButton[][] = [
     [btnPrimary(params.primaryLabel, { web_app: { url: params.primaryUrl } })],
@@ -483,6 +488,13 @@ export function buildStickerActionKeyboard(params: {
     ]);
   }
 
+  if (params.adminLearnSetName) {
+    rows.push([
+      btnSuccess("🧠 تحلیل و آموزش آناتومی این پک (ادمین)", {
+        callback_data: `lrn:go:${params.adminLearnSetName}`.slice(0, 64),
+      }),
+    ]);
+  }
   rows.push([
     btnGlass("🗂️ گالری ۵۵ قالب", { callback_data: "nav:ducks:all:0" }),
     btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" }),
@@ -695,20 +707,23 @@ export function buildGroupQuickPickerKeyboard(studioUrl: string): TelegramInline
 
 export function buildAdminHomeScreen(params: {
   templateCount: number;
+  profileCount?: number;
   hasGithubToken: boolean;
   launchUrl: string;
   botVersion: string;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const pCount = params.profileCount ?? 1;
   const text = [
     "👑 <b>پنل مدیریت ادمین — TGS Color Studio</b>",
     "",
     `• نسخه ربات: <code>v${escapeHtml(params.botVersion)}</code>`,
-    `• قالب‌های جهانی فعال: <b>${params.templateCount}</b>`,
+    `• 🧠 پک‌های شناخته‌شده در مغز ربات: <b>${pCount}</b>`,
+    `• 🎨 قالب‌های جهانی فعال: <b>${params.templateCount}</b>`,
     `• همگام‌سازی گیت‌هاب: <b>${params.hasGithubToken ? "متصل ✓" : "نیاز به GITHUB_TOKEN ⚠"}</b>`,
     "",
-    "<b>افزودن سریع قالب از چت:</b>",
-    "روی هر استیکر متحرک رنگ‌شده <b>Reply</b> کن و بنویس:",
-    "<code>/addduck نام رنگ</code> یا <code>/addtpl نام | دسته</code>",
+    "<b>آموزش پک جدید به ربات (آناتومی دقیق):</b>",
+    "• بنویس <code>/learn لینک_یا_اسم_پک</code> یا روی هر استیکر متحرک ریپلای کن <code>/learn</code>",
+    "• ربات تا ۶ استیکر پک را تحلیل می‌کند، اجزای ثابت (چشم، گونه، دهان) را جدا می‌کند و با تست زنده ذخیره می‌کند.",
   ].join("\n");
 
   return {
@@ -716,8 +731,9 @@ export function buildAdminHomeScreen(params: {
     replyMarkup: {
       inline_keyboard: [
         [btnPrimary("🎨 باز کردن استودیو (حالت ادمین)", { web_app: { url: params.launchUrl } })],
+        [btnSuccess(`🧠 مغز آناتومی پک‌ها (${pCount})`, { callback_data: "lrn:list:0" })],
         [
-          btnGlass(`📋 مدیریت و حذف قالب‌ها (${params.templateCount})`, { callback_data: "adm:list:0" }),
+          btnGlass(`📋 مدیریت قالب‌ها (${params.templateCount})`, { callback_data: "adm:list:0" }),
           btnGlass("🩺 وضعیت سلامت", { callback_data: "adm:health" }),
         ],
         [btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })],
@@ -788,4 +804,137 @@ export function buildAdminConfirmDeleteScreen(
       ],
     },
   };
+}
+
+export const ANATOMY_ROLE_CYCLE: AnatomyRole[] = [
+  "body",
+  "stroke",
+  "shadow",
+  "highlight",
+  "accent",
+  "protected",
+];
+
+export const ANATOMY_ROLE_META: Record<AnatomyRole, { emoji: string; label: string }> = {
+  body: { emoji: "🟢", label: "بدنه" },
+  stroke: { emoji: "🔵", label: "دورخط" },
+  shadow: { emoji: "🌑", label: "سایه" },
+  highlight: { emoji: "🟡", label: "هایلایت" },
+  accent: { emoji: "🟠", label: "اکسنت" },
+  protected: { emoji: "🔒", label: "ثابت" },
+};
+
+export function buildPackLearnEditorScreen(profile: PackProfile): {
+  text: string;
+  replyMarkup: TelegramInlineKeyboardMarkup;
+} {
+  const counts: Record<AnatomyRole, number> = {
+    body: 0,
+    stroke: 0,
+    shadow: 0,
+    highlight: 0,
+    accent: 0,
+    protected: 0,
+  };
+  for (const p of profile.parts) counts[p.role] = (counts[p.role] || 0) + 1;
+
+  const lines = [
+    `🧠 <b>آزمایشگاه تحلیل آناتومی پک: ${escapeHtml(profile.title)}</b>`,
+    `📦 شناسه: <code>${escapeHtml(profile.setName)}</code> • نمونه‌برداری از <b>${profile.sampleCount}</b> استیکر`,
+    `🟢 بدنه: ${counts.body} · 🔵 دورخط: ${counts.stroke} · 🌑 سایه: ${counts.shadow} · 🟡 هایلایت: ${counts.highlight} · 🟠 اکسنت: ${counts.accent} · 🔒 ثابت: ${counts.protected}`,
+    "",
+    "<b>رنگ‌های پرتکرار شناسایی‌شده (برای تغییر نقش روی دکمه‌اش بزن):</b>",
+  ];
+
+  profile.parts.slice(0, 10).forEach((p, idx) => {
+    const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
+    const covPct = Math.round((p.coverage || 0) * 100);
+    const kind = p.strokeCount > p.fillCount ? "Stroke" : "Fill";
+    lines.push(`${idx + 1}. ${meta.emoji} <code>${escapeHtml(p.hex)}</code> ➔ <b>${meta.label}</b> <i>(${kind} • تکرار ${covPct}%)</i>`);
+  });
+
+  lines.push(
+    "",
+    "<i>روی هر رنگ بزن تا نقشش عوض شود، بعد با دکمه‌های «🧪 تست» نتیجه واقعی را همین‌جا ببین و اگر تمیز و طبیعی بود «💾 ذخیره» را بزن:</i>"
+  );
+
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  const shown = profile.parts.slice(0, 10);
+  for (let i = 0; i < shown.length; i += 2) {
+    const pair = shown.slice(i, i + 2);
+    rows.push(
+      pair.map((p, offset) => {
+        const idx = i + offset;
+        const meta = ANATOMY_ROLE_META[p.role] || ANATOMY_ROLE_META.protected;
+        return btnGlass(`${idx + 1}. ${meta.emoji} ${p.hex} (${meta.label})`, {
+          callback_data: `lrn:cyc:${idx}`,
+        });
+      })
+    );
+  }
+
+  // Live visual test row
+  rows.push([
+    btnGlass("🧪 تست آبسیدین", { callback_data: "lrn:test:obsidian" }),
+    btnGlass("🧪 تست لایم", { callback_data: "lrn:test:lime" }),
+    btnGlass("🧪 تست کروم", { callback_data: "lrn:test:chrome" }),
+  ]);
+
+  // Preserve props toggle + Save button
+  rows.push([
+    btnGlass(profile.preserveProps ? "🛡 حفظ اشیا فرعی: روشن" : "🛡 حفظ اشیا فرعی: خاموش", {
+      callback_data: "lrn:props",
+    }),
+    btnSuccess("💾 ذخیره در مغز ربات", { callback_data: "lrn:save" }),
+  ]);
+
+  rows.push([
+    btnGlass("🧠 لیست پک‌های یادگرفته‌شده", { callback_data: "lrn:list:0" }),
+    btnGlass("↩️ پنل ادمین", { callback_data: "nav:admin" }),
+  ]);
+
+  return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
+}
+
+export function buildAdminLearnedPacksScreen(
+  profiles: PackProfile[],
+  page: number
+): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const perPage = 6;
+  const totalPages = Math.max(1, Math.ceil(profiles.length / perPage));
+  const safePage = Math.max(0, Math.min(totalPages - 1, page));
+  const slice = profiles.slice(safePage * perPage, (safePage + 1) * perPage);
+
+  const text = [
+    `🧠 <b>مغز آناتومی پک‌های شناخته‌شده (${profiles.length} پک)</b>`,
+    `صفحه <b>${safePage + 1}</b> از <b>${totalPages}</b>`,
+    "",
+    "هر پکی اینجا ثبت شود، ربات و وب‌اپ هر دو دقیقاً می‌دانند بدنه، دورخط، سایه و اجزای ثابتش چیستند و هنگام رنگ‌آمیزی کاملاً طبیعی درمی‌آید.",
+    "",
+    "<i>برای افزودن پک جدید:</i> <code>/learn لینک_یا_اسم_پک</code> یا ریپلای <code>/learn</code> روی یک استیکر.",
+  ].join("\n");
+
+  const rows: TelegramInlineKeyboardButton[][] = slice.map((p) => {
+    const editableCount = p.parts.filter((x) => x.role !== "protected").length;
+    const protCount = p.parts.filter((x) => x.role === "protected").length;
+    return [
+      btnGlass(`${p.icon || "✨"} ${p.setName} (${editableCount} رنگ / ${protCount} 🔒)`, {
+        callback_data: `lrn:go:${p.setName}`.slice(0, 64),
+      }),
+      ...(p.setName.toLowerCase() !== "utyaduck"
+        ? [btnDanger("🗑", { callback_data: `lrn:del:${p.id}`.slice(0, 64) })]
+        : []),
+    ];
+  });
+
+  if (totalPages > 1) {
+    const nav: TelegramInlineKeyboardButton[] = [];
+    if (safePage > 0) nav.push(btnGlass("◀️ قبلی", { callback_data: `lrn:list:${safePage - 1}` }));
+    nav.push(btnGlass(`${safePage + 1} / ${totalPages}`, { callback_data: "nav:noop" }));
+    if (safePage < totalPages - 1) nav.push(btnGlass("بعدی ▶️", { callback_data: `lrn:list:${safePage + 1}` }));
+    rows.push(nav);
+  }
+
+  rows.push([btnGlass("↩️ بازگشت به پنل ادمین", { callback_data: "nav:admin" })]);
+  return { text, replyMarkup: { inline_keyboard: rows } };
 }

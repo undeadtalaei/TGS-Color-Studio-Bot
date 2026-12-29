@@ -1,4 +1,4 @@
-import type { DuckPreviewColors, GlobalTemplate, GlobalTemplateMapping } from "./types.js";
+import type { AnatomyRole, DuckPreviewColors, GlobalTemplate, GlobalTemplateMapping, PackColorPart, PackProfile } from "./types.js";
 
 export const DUCK_GROUP_NAME = "🦆 اردک (Utya Duck)";
 export const DEFAULT_ADMIN_GROUP = "⭐ منتخب ادمین";
@@ -214,6 +214,26 @@ export function extractLottieColorStats(lottie: Record<string, unknown>): ColorS
         inspectColorProp(sh.c, "fill", nextLabel);
       } else if (sh.ty === "st") {
         inspectColorProp(sh.c, "stroke", nextLabel);
+      } else if ((sh.ty === "gf" || sh.ty === "gs") && sh.g && typeof sh.g === "object") {
+        const gObj = sh.g as { p?: number; k?: { a?: number; k?: unknown } };
+        const pCount = Number(gObj.p || 0);
+        const kRaw = gObj.k?.k;
+        const kind: "fill" | "stroke" = sh.ty === "gs" ? "stroke" : "fill";
+        const readStops = (arr: unknown) => {
+          if (!Array.isArray(arr) || pCount <= 0) return;
+          const safe = Math.min(pCount, Math.floor(arr.length / 4));
+          for (let s = 0; s < safe; s++) {
+            const idx = s * 4;
+            const hex = lottieColorArrayToHex([arr[idx + 1], arr[idx + 2], arr[idx + 3]]);
+            if (hex) record(hex, kind, nextLabel);
+          }
+        };
+        if (Array.isArray(kRaw) && kRaw.length > 0) {
+          if (typeof kRaw[0] === "number") readStops(kRaw);
+          else if (typeof kRaw[0] === "object" && kRaw[0] !== null) {
+            for (const kf of kRaw as Array<{ s?: unknown }>) readStops(kf?.s);
+          }
+        }
       }
     }
   };
@@ -661,13 +681,368 @@ function walkAndMutateLottieColors(
   return mutated;
 }
 
+
+function hueDistanceDeg(h1: number, h2: number): number {
+  const d = Math.abs(h1 - h2) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
 /**
- * Recolors a Lottie document using a GlobalTemplate (exact mappings or luminance-sorted palette).
- * Returns a deep-cloned recolored Lottie plus the number of mutated color nodes.
+ * Multi-sticker Pack Anatomy Analyzer.
+ * Samples 1..6 stickers from a pack, merges near shades, separates persistent character anatomy
+ * from one-off props (tears, hearts, food, glasses), and classifies every color into:
+ * body | stroke | shadow | highlight | accent | protected.
+ */
+export function analyzePackAnatomy(
+  lotties: Array<Record<string, unknown>>,
+  meta: { setName: string; title: string; icon?: string; sampleFileId?: string; learnedBy?: string }
+): PackProfile {
+  const sampleCount = Math.max(1, lotties.length);
+  interface ClusterAcc {
+    hex: string;
+    rgb: Rgb;
+    fillCount: number;
+    strokeCount: number;
+    totalCount: number;
+    eyeHints: number;
+    beakHints: number;
+    bodyHints: number;
+    stickerIndices: Set<number>;
+  }
+  const clusters: ClusterAcc[] = [];
+
+  lotties.forEach((lot, sIdx) => {
+    const stats = extractLottieColorStats(lot);
+    for (const st of stats) {
+      const rgb = hexToRgb(st.hex);
+      let matched: ClusterAcc | null = null;
+      let bestD = Infinity;
+      for (const cl of clusters) {
+        const d = rgbDist(rgb, cl.rgb);
+        if (d <= 20 && d < bestD) {
+          bestD = d;
+          matched = cl;
+        }
+      }
+      if (matched) {
+        matched.fillCount += st.fillCount;
+        matched.strokeCount += st.strokeCount;
+        matched.totalCount += st.totalCount;
+        matched.eyeHints += st.eyeHints;
+        matched.beakHints += st.beakHints;
+        matched.bodyHints += st.bodyHints;
+        matched.stickerIndices.add(sIdx);
+        // Keep the higher-count hex as cluster anchor if significantly stronger
+        if (st.totalCount > matched.totalCount * 0.6) {
+          matched.hex = st.hex;
+          matched.rgb = rgb;
+        }
+      } else {
+        clusters.push({
+          hex: st.hex,
+          rgb,
+          fillCount: st.fillCount,
+          strokeCount: st.strokeCount,
+          totalCount: st.totalCount,
+          eyeHints: st.eyeHints,
+          beakHints: st.beakHints,
+          bodyHints: st.bodyHints,
+          stickerIndices: new Set([sIdx]),
+        });
+      }
+    }
+  });
+
+  // Sort by cross-sticker persistence first, then frequency
+  clusters.sort((a, b) => {
+    const scoreA = (a.stickerIndices.size / sampleCount) * 100 + Math.log2(a.totalCount + 1) * 14 + a.fillCount * 1.2;
+    const scoreB = (b.stickerIndices.size / sampleCount) * 100 + Math.log2(b.totalCount + 1) * 14 + b.fillCount * 1.2;
+    return scoreB - scoreA;
+  });
+
+  // Filter out rare one-off props when we sampled multiple stickers
+  const minCoverage = sampleCount >= 3 ? 0.34 : 0;
+  const recurring = clusters
+    .filter((c) => c.stickerIndices.size / sampleCount >= minCoverage)
+    .slice(0, 12);
+  const workingList = recurring.length >= 2 ? recurring : clusters.slice(0, 10);
+
+  // Identify primary character body cluster (highest persistent non-extreme fill)
+  const isNearBlack = (hsl: { s: number; l: number }) => hsl.l < 15 && hsl.s < 28;
+  const isNearWhite = (hsl: { s: number; l: number }) => hsl.l > 94 && hsl.s < 16;
+
+  let bodyAnchor: ClusterAcc | null = null;
+  let bestBodyScore = -1;
+  for (const cl of workingList) {
+    const hsl = rgbToHsl(cl.rgb.r, cl.rgb.g, cl.rgb.b);
+    if (isNearBlack(hsl) || cl.eyeHints > 0) continue;
+    // Allow white/cream body ONLY if it has high fill count (e.g. white bunny/bear/cat)
+    const whitePenalty = isNearWhite(hsl) ? 0.55 : 1.0;
+    const cov = cl.stickerIndices.size / sampleCount;
+    const fillRatio = cl.fillCount / Math.max(1, cl.totalCount);
+    const score = (cov * 70 + cl.fillCount * 4 + cl.bodyHints * 18) * (0.35 + fillRatio * 0.65) * whitePenalty;
+    if (score > bestBodyScore) {
+      bestBodyScore = score;
+      bodyAnchor = cl;
+    }
+  }
+  if (!bodyAnchor && workingList.length > 0) bodyAnchor = workingList[0];
+
+  const bodyHsl = bodyAnchor ? rgbToHsl(bodyAnchor.rgb.r, bodyAnchor.rgb.g, bodyAnchor.rgb.b) : { h: 0, s: 0, l: 50 };
+  const bodyIsAchromatic = bodyHsl.s < 14;
+
+  const parts: PackColorPart[] = workingList.map((cl) => {
+    const hsl = rgbToHsl(cl.rgb.r, cl.rgb.g, cl.rgb.b);
+    const cov = Number((cl.stickerIndices.size / sampleCount).toFixed(2));
+    let role: AnatomyRole = "protected";
+    let label = "جزئیات ثابت";
+
+    if (bodyAnchor && cl.hex === bodyAnchor.hex) {
+      role = "body";
+      label = "بدنه اصلی";
+    } else if (cl.eyeHints > 0 || isNearBlack(hsl)) {
+      role = "protected";
+      label = isNearBlack(hsl) ? "چشم / خطوط مشکی" : "چشم";
+    } else if (isNearWhite(hsl)) {
+      role = "protected";
+      label = "سفیدی چشم / برق";
+    } else if (cl.beakHints > 0) {
+      role = "protected";
+      label = "دهان / نوک / گونه";
+    } else {
+      const hDiff = hueDistanceDeg(hsl.h, bodyHsl.h);
+      const sameFamily = bodyIsAchromatic ? hsl.s < 22 : (hDiff <= 46 || (hsl.s < 16 && Math.abs(hsl.l - bodyHsl.l) < 35));
+      const isWarmCheekOrMouth = !bodyIsAchromatic && hDiff > 45 && (hsl.h <= 22 || hsl.h >= 330) && cl.totalCount < (bodyAnchor?.totalCount || 10) * 0.65;
+
+      if (isWarmCheekOrMouth) {
+        role = "protected";
+        label = "گونه / دهان";
+      } else if (sameFamily) {
+        if (cl.strokeCount > cl.fillCount || hsl.l <= bodyHsl.l - 17) {
+          role = "stroke";
+          label = "دورخط بدنه";
+        } else if (hsl.l <= bodyHsl.l - 6) {
+          role = "shadow";
+          label = "سایه بدنه";
+        } else if (hsl.l >= bodyHsl.l + 6) {
+          role = "highlight";
+          label = "هایلایت بدنه";
+        } else {
+          role = "body";
+          label = "بدنه فرعی";
+        }
+      } else if (cl.strokeCount > cl.fillCount && hsl.l < 35) {
+        role = "stroke";
+        label = "دورخط";
+      } else if (cov >= 0.45 && cl.fillCount >= 2) {
+        role = "accent";
+        label = "اکسنت / لباس";
+      } else {
+        role = "protected";
+        label = "جزئیات ثابت";
+      }
+    }
+
+    return {
+      hex: cl.hex,
+      role,
+      coverage: cov,
+      fillCount: cl.fillCount,
+      strokeCount: cl.strokeCount,
+      label,
+    };
+  });
+
+  // Build fingerprint from top 4 core anatomical colors
+  const fingerprint = parts
+    .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
+    .slice(0, 4)
+    .map((p) => p.hex);
+
+  const cleanSlug = meta.setName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "pack";
+
+  return {
+    id: `pack_${cleanSlug}`,
+    setName: meta.setName,
+    title: meta.title || meta.setName,
+    icon: meta.icon || "✨",
+    sampleCount,
+    parts,
+    fingerprint: fingerprint.length >= 2 ? fingerprint : parts.slice(0, 3).map((p) => p.hex),
+    preserveProps: true,
+    sampleFileId: meta.sampleFileId,
+    learnedBy: meta.learnedBy,
+    updatedAt: Date.now(),
+  };
+}
+
+interface RoleTargetPalette {
+  body: string;
+  stroke: string;
+  shadow: string;
+  highlight: string;
+  accent?: string;
+}
+
+/** Extracts a cohesive, contrast-safe anatomical color ramp from any GlobalTemplate. */
+function deriveTargetRolesFromTemplate(template: GlobalTemplate): RoleTargetPalette | null {
+  const pc = template.previewColors;
+  const rules = (template.mappings || []).filter((m) => m.enabled !== false && isValidHex(m.target));
+
+  let body = pc?.body && isValidHex(pc.body) ? normalizeHex(pc.body) : "";
+  let stroke = pc?.stroke && isValidHex(pc.stroke) ? normalizeHex(pc.stroke) : "";
+  let highlight = pc?.highlight && isValidHex(pc.highlight) ? normalizeHex(pc.highlight) : "";
+  let accent: string | undefined;
+
+  if (!body && rules.length > 0) {
+    const byBody = rules.find((r) => normalizeHex(r.source) === UTYA_SOURCE.body) || rules[0];
+    body = normalizeHex(byBody.target);
+  }
+  if (!stroke && rules.length > 1) {
+    const byStr = rules.find((r) => normalizeHex(r.source) === UTYA_SOURCE.stroke) || rules[1];
+    stroke = normalizeHex(byStr.target);
+  }
+  if (!highlight && rules.length > 2) {
+    const byHi = rules.find((r) => normalizeHex(r.source) === UTYA_SOURCE.highlight) || rules[2];
+    highlight = normalizeHex(byHi.target);
+  }
+
+  // Only override accent if the template explicitly recolors the beak/accent to a non-default color!
+  const beakRule = rules.find((r) => normalizeHex(r.source) === UTYA_SOURCE.beak);
+  if (beakRule && normalizeHex(beakRule.target) !== UTYA_SOURCE.beak) {
+    accent = normalizeHex(beakRule.target);
+  } else if (pc?.beak && isValidHex(pc.beak) && normalizeHex(pc.beak) !== UTYA_SOURCE.beak) {
+    accent = normalizeHex(pc.beak);
+  }
+
+  if (!body && template.palette && template.palette.length > 0) {
+    const validPal = template.palette.filter((h) => isValidHex(h)).map((h) => normalizeHex(h));
+    if (validPal.length > 0) {
+      const sorted = [...validPal].sort((a, b) => {
+        const la = rgbToHsl(hexToRgb(a).r, hexToRgb(a).g, hexToRgb(a).b).l;
+        const lb = rgbToHsl(hexToRgb(b).r, hexToRgb(b).g, hexToRgb(b).b).l;
+        return la - lb;
+      });
+      body = sorted[Math.floor(sorted.length * 0.55)] || sorted[0];
+      stroke = sorted[0];
+      highlight = sorted[sorted.length - 1];
+    }
+  }
+
+  if (!body) return null;
+
+  const bRgb = hexToRgb(body);
+  const bHsl = rgbToHsl(bRgb.r, bRgb.g, bRgb.b);
+  const isDark = bHsl.l < 32;
+  const isVeryLight = bHsl.l > 88;
+
+  if (!stroke || stroke === body) {
+    stroke = isDark
+      ? hslToHex(bHsl.h, Math.min(100, bHsl.s + 8), Math.min(72, bHsl.l + 32))
+      : isVeryLight
+        ? hslToHex(bHsl.h, Math.min(28, bHsl.s + 6), Math.max(52, bHsl.l - 24))
+        : hslToHex((bHsl.h + 6) % 360, Math.min(100, bHsl.s + 5), Math.max(14, bHsl.l - 24));
+  }
+  if (!highlight || highlight === body) {
+    highlight = isVeryLight
+      ? "#FFFFFF"
+      : hslToHex((bHsl.h - 6 + 360) % 360, Math.max(8, bHsl.s - 8), Math.min(96, bHsl.l + 15));
+  }
+
+  // Derive natural mid-shadow between body and stroke
+  const sRgb = hexToRgb(stroke);
+  const shadow = isDark
+    ? hslToHex(bHsl.h, bHsl.s, Math.max(7, bHsl.l - 6))
+    : rgbToHex(
+        Math.round(bRgb.r * 0.62 + sRgb.r * 0.38),
+        Math.round(bRgb.g * 0.62 + sRgb.g * 0.38),
+        Math.round(bRgb.b * 0.62 + sRgb.b * 0.38)
+      );
+
+  return { body, stroke, shadow, highlight, accent };
+}
+
+/**
+ * Natural Anatomy-Aware Recoloring Engine.
+ * Maps ONLY the character's anatomical roles (body, stroke, shadow, highlight, optional accent)
+ * while strictly locking protected features (eyes, cheeks, mouth, tongue) and preserving one-off props.
+ */
+export function recolorLottieWithProfile(
+  originalLottie: Record<string, unknown>,
+  profile: PackProfile,
+  targets: RoleTargetPalette
+): { lottie: Record<string, unknown>; mutations: number } {
+  const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
+  const partsWithRgb = profile.parts
+    .filter((p) => isValidHex(p.hex))
+    .map((p) => ({
+      ...p,
+      hex: normalizeHex(p.hex),
+      rgb: hexToRgb(p.hex),
+      hsl: rgbToHsl(hexToRgb(p.hex).r, hexToRgb(p.hex).g, hexToRgb(p.hex).b),
+    }));
+
+  const bodyPart = partsWithRgb.find((p) => p.role === "body");
+  const targetBodyHsl = (() => {
+    const r = hexToRgb(targets.body);
+    return rgbToHsl(r.r, r.g, r.b);
+  })();
+
+  const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+    const rgb = hexToRgb(origHex);
+    let bestPart: (typeof partsWithRgb)[number] | null = null;
+    let bestD = Infinity;
+    for (const part of partsWithRgb) {
+      const d = rgbDist(rgb, part.rgb);
+      if (d <= 28 && d < bestD) {
+        bestD = d;
+        bestPart = part;
+      }
+    }
+    if (!bestPart) {
+      // Uncatalogued color (props like tears, hearts, fire, glasses) -> KEEP UNTOUCHED!
+      return null;
+    }
+    if (bestPart.role === "protected") return null;
+    if (bestPart.role === "accent") {
+      return targets.accent || null;
+    }
+
+    const baseTarget =
+      bestPart.role === "body"
+        ? targets.body
+        : bestPart.role === "stroke"
+          ? targets.stroke
+          : bestPart.role === "shadow"
+            ? targets.shadow
+            : targets.highlight;
+
+    // Preserve subtle relative shading if multiple shades share the "body" role
+    if (bestPart.role === "body" && bodyPart && bestPart.hex !== bodyPart.hex) {
+      const dL = clamp(bestPart.hsl.l - bodyPart.hsl.l, -18, 18);
+      if (Math.abs(dL) >= 3) {
+        return hslToHex(targetBodyHsl.h, targetBodyHsl.s, clamp(targetBodyHsl.l + dL * 0.75, 8, 97));
+      }
+    }
+    return baseTarget;
+  });
+
+  return { lottie: cloned, mutations };
+}
+
+/**
+ * Recolors a Lottie document using a GlobalTemplate with full anatomy awareness.
+ * 1) Exact rule match when the sticker matches the template's native character (e.g. UtyaDuck).
+ * 2) Learned PackProfile anatomical mapping if the pack is known in assets/pack-profiles.json.
+ * 3) Zero-shot single-sticker anatomy detection so unknown stickers NEVER turn monochrome green!
  */
 export function recolorLottieWithTemplate(
   originalLottie: Record<string, unknown>,
-  template: GlobalTemplate
+  template: GlobalTemplate,
+  packProfile?: PackProfile | null
 ): { lottie: Record<string, unknown>; mutations: number } {
   const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
   const enabledRules = (template.mappings || [])
@@ -675,10 +1050,10 @@ export function recolorLottieWithTemplate(
     .map((m) => ({
       srcRgb: hexToRgb(m.source),
       target: normalizeHex(m.target),
-      // Convert Delta-E tolerance (~3-12) to perceptual RGB threshold
       maxDist: Math.max(18, Math.min(120, Number(m.tolerance || 3) * 8.5)),
     }));
 
+  // 1. Native exact match (e.g., Utya Duck templates on an Utya Duck sticker)
   if (template.mode === "exact" && enabledRules.length > 0) {
     const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
       const rgb = hexToRgb(origHex);
@@ -696,67 +1071,87 @@ export function recolorLottieWithTemplate(
     if (mutations > 0) return { lottie: cloned, mutations };
   }
 
-  // Fallback / palette mode: luminance-sorted remap (preserves pure black/white eyes & outlines)
-  const targetPalette = (
-    template.palette && template.palette.length > 0
-      ? template.palette
-      : enabledRules.map((r) => r.target)
-  )
-    .filter((h) => isValidHex(h))
-    .map((h) => normalizeHex(h));
+  // 2 & 3. Natural anatomy-aware mapping (using learned PackProfile OR zero-shot auto-anatomy)
+  const targets = deriveTargetRolesFromTemplate(template);
+  if (!targets) return { lottie: cloned, mutations: 0 };
 
-  if (targetPalette.length === 0) return { lottie: cloned, mutations: 0 };
+  const activeProfile =
+    packProfile ||
+    analyzePackAnatomy([originalLottie], {
+      setName: "auto_detected",
+      title: "Auto Anatomy",
+    });
 
-  const lum = (hex: string): number => {
-    const { r, g, b } = hexToRgb(hex);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const sortedTargets = [...targetPalette].sort((a, b) => lum(a) - lum(b));
-  const stats = extractLottieColorStats(cloned);
-  const chromaticHexes = stats
-    .filter((s) => {
-      const { r, g, b } = hexToRgb(s.hex);
-      const { s: sat, l } = rgbToHsl(r, g, b);
-      // Keep pure black eyes/lines and near-pure white sclera untouched
-      return !(sat < 10 && (l < 14 || l > 95));
-    })
-    .map((s) => s.hex)
-    .sort((a, b) => lum(a) - lum(b));
-
-  const lookup = new Map<string, string>();
-  chromaticHexes.forEach((srcHex, idx) => {
-    const pos = chromaticHexes.length <= 1 ? 0.5 : idx / (chromaticHexes.length - 1);
-    const tIdx = Math.min(sortedTargets.length - 1, Math.round(pos * (sortedTargets.length - 1)));
-    lookup.set(srcHex, sortedTargets[tIdx]);
-  });
-
-  const mutations = walkAndMutateLottieColors(cloned, (origHex) => lookup.get(origHex) || null);
-  return { lottie: cloned, mutations };
+  return recolorLottieWithProfile(originalLottie, activeProfile, targets);
 }
 
-/** Shifts all chromatic colors in a Lottie by a vibrant random hue offset while protecting eyes/outlines. */
+/** Shifts ONLY the character's anatomical body/stroke/shadow/highlight hues naturally, protecting eyes/mouth/props. */
 export function recolorLottieRandom(
   originalLottie: Record<string, unknown>,
-  hueShift?: number
+  hueShift?: number,
+  packProfile?: PackProfile | null
 ): { lottie: Record<string, unknown>; mutations: number; hueShift: number } {
-  const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
   const shift = typeof hueShift === "number" ? hueShift : 35 + Math.floor(Math.random() * 290);
-  const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
-    const { r, g, b } = hexToRgb(origHex);
-    const { h, s, l } = rgbToHsl(r, g, b);
-    if (s < 10 && (l < 14 || l > 95)) return null;
-    return hslToHex((h + shift) % 360, Math.min(100, Math.max(s, 36)), l);
-  });
-  return { lottie: cloned, mutations, hueShift: shift };
+  const profile =
+    packProfile ||
+    analyzePackAnatomy([originalLottie], {
+      setName: "auto_random",
+      title: "Auto Random",
+    });
+
+  const bodyPart = profile.parts.find((p) => p.role === "body");
+  if (!bodyPart) {
+    const cloned = JSON.parse(JSON.stringify(originalLottie)) as Record<string, unknown>;
+    const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+      const { r, g, b } = hexToRgb(origHex);
+      const { h, s, l } = rgbToHsl(r, g, b);
+      if (s < 12 || l < 15 || l > 94) return null;
+      return hslToHex((h + shift) % 360, clamp(s, 36, 92), l);
+    });
+    return { lottie: cloned, mutations, hueShift: shift };
+  }
+
+  const bRgb = hexToRgb(bodyPart.hex);
+  const bHsl = rgbToHsl(bRgb.r, bRgb.g, bRgb.b);
+  const newHue = (bHsl.h + shift) % 360;
+  const newSat = bHsl.s < 16 ? 58 : clamp(bHsl.s, 42, 92);
+  const newLight = bHsl.l > 88 ? 72 : bHsl.l < 22 ? 42 : bHsl.l;
+  const newBodyHex = hslToHex(newHue, newSat, newLight);
+
+  const synthetic: GlobalTemplate = {
+    id: `rand_${shift}`,
+    name: `تصادفی ${shift}°`,
+    group: "Random",
+    description: "تغییر رنگ طبیعی تصادفی",
+    mode: "palette",
+    defaultTolerance: 3,
+    previewColors: {
+      body: newBodyHex,
+      stroke: hslToHex((newHue + 6) % 360, Math.min(100, newSat + 6), Math.max(15, newLight - 24)),
+      highlight: hslToHex((newHue - 6 + 360) % 360, Math.max(14, newSat - 8), Math.min(95, newLight + 15)),
+      beak: UTYA_SOURCE.beak,
+      beakStroke: UTYA_SOURCE.beakStroke,
+      beakHighlight: UTYA_SOURCE.beakHighlight,
+      mouth: UTYA_SOURCE.mouth,
+    },
+    mappings: [],
+    palette: [],
+    isGlobal: true,
+    createdAt: Date.now(),
+  };
+
+  const res = recolorLottieWithTemplate(originalLottie, synthetic, profile);
+  return { lottie: res.lottie, mutations: res.mutations, hueShift: shift };
 }
 
 /**
- * Recolors a Lottie document cleanly around a single user-supplied Hex color (e.g. /c #FF2E63).
- * Preserves Utya Duck beak/eyes when detected, or maps chromatic tones along a contrast-safe ramp.
+ * Recolors a Lottie document cleanly around a single user-supplied Hex color (e.g. /c #FF2E63),
+ * using learned pack anatomy or zero-shot natural anatomy so eyes/cheeks/props remain intact.
  */
 export function recolorLottieWithHex(
   originalLottie: Record<string, unknown>,
-  rawHex: string
+  rawHex: string,
+  packProfile?: PackProfile | null
 ): { lottie: Record<string, unknown>; mutations: number; hex: string } {
   const baseHex = normalizeHex(rawHex);
   const { r, g, b } = hexToRgb(baseHex);
@@ -767,38 +1162,35 @@ export function recolorLottieWithHex(
   const strokeHex = isDark
     ? hslToHex(h, Math.min(100, s + 8), Math.min(72, l + 34))
     : isVeryLight
-      ? hslToHex(h, Math.min(35, s + 8), Math.max(48, l - 26))
+      ? hslToHex(h, Math.min(32, s + 8), Math.max(50, l - 25))
       : hslToHex((h + 6) % 360, Math.min(100, s + 6), Math.max(14, l - 24));
-  const shadowHex = isDark
-    ? hslToHex(h, s, Math.max(8, l - 8))
-    : hslToHex((h + 10) % 360, Math.min(100, s + 4), Math.max(18, l - 13));
   const hiHex = isVeryLight
     ? "#FFFFFF"
     : hslToHex((h - 6 + 360) % 360, Math.max(8, s - 8), Math.min(96, l + 16));
-
-  const stats = extractLottieColorStats(originalLottie);
-  const hasDuckYellow = Boolean(findNearColor(stats, UTYA_SOURCE.body, 22));
 
   const syntheticTemplate: GlobalTemplate = {
     id: `hex_${baseHex.slice(1).toLowerCase()}`,
     name: `رنگ ${baseHex}`,
     group: "Custom Hex",
-    description: `تغییر رنگ فوری با کد ${baseHex}`,
-    mode: hasDuckYellow ? "exact" : "palette",
+    description: `تغییر رنگ طبیعی با کد ${baseHex}`,
+    mode: "palette",
     defaultTolerance: 3,
-    mappings: hasDuckYellow
-      ? [
-          { id: "hx_body", source: UTYA_SOURCE.body, target: baseHex, tolerance: 3, enabled: true },
-          { id: "hx_stroke", source: UTYA_SOURCE.stroke, target: strokeHex, tolerance: 3, enabled: true },
-          { id: "hx_hi", source: UTYA_SOURCE.highlight, target: hiHex, tolerance: 3, enabled: true },
-        ]
-      : [],
-    palette: [strokeHex, shadowHex, baseHex, hiHex],
+    previewColors: {
+      body: baseHex,
+      stroke: strokeHex,
+      highlight: hiHex,
+      beak: UTYA_SOURCE.beak,
+      beakStroke: UTYA_SOURCE.beakStroke,
+      beakHighlight: UTYA_SOURCE.beakHighlight,
+      mouth: UTYA_SOURCE.mouth,
+    },
+    mappings: [],
+    palette: [strokeHex, baseHex, hiHex],
     isGlobal: true,
     createdAt: Date.now(),
   };
 
-  const res = recolorLottieWithTemplate(originalLottie, syntheticTemplate);
+  const res = recolorLottieWithTemplate(originalLottie, syntheticTemplate, packProfile);
   return { lottie: res.lottie, mutations: res.mutations, hex: baseHex };
 }
 

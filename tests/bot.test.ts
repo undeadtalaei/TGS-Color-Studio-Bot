@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { analyzePackAnatomy, compressLottieToTgs } from "../src/tgs-analyzer.js";
 import { signInitDataForTest, verifyTelegramInitData } from "../src/telegram-auth.js";
 import {
   buildUniqueSetName,

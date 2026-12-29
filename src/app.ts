@@ -102,6 +102,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
+  url.searchParams.set("v", "4.10.0");
   return url.toString();
 }
 
@@ -142,7 +143,7 @@ function formatTemplateSummaryHtml(tpl: GlobalTemplate): string {
 
 export function createApp(options: CreateAppOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const floodPaceMs = options.floodPaceMs ?? 180;
+  const floodPaceMs = options.floodPaceMs ?? 420;
 
   const app = new Hono<{ Bindings: AppEnv; Variables: AppVariables }>();
 
@@ -167,7 +168,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.3.0",
+      version: "1.3.1",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });

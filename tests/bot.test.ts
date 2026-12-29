@@ -17,6 +17,10 @@ const TEST_ENV = {
   MINI_APP_URL: "https://undeadtalaei.github.io/TGS-Color-Studio/",
   PUBLIC_API_URL: "https://api.tgsstudio.local",
   ALLOWED_ORIGINS: "https://undeadtalaei.github.io",
+  ADMIN_IDS: "555001",
+  GITHUB_TOKEN: "ghp_test_token",
+  GITHUB_REPO: "undeadtalaei/TGS-Color-Studio",
+  GITHUB_BRANCH: "main",
 };
 
 function makeFakeTgs(extraLen = 32): Uint8Array {
@@ -504,7 +508,7 @@ describe("Admin Mode & Global Templates (v1.3.0)", () => {
     expect(pubJson.templates[0].mappings.some((m) => m.source === "#FFD527" && m.target === "#F5F7FA")).toBe(true);
     expect(pubJson.templates[0].mappings.some((m) => m.source === "#FA9016" && m.target === "#A8B2BF")).toBe(true);
 
-    const initDataAdmin = await signInitData({
+    const initDataAdmin = await signInitDataForTest({
       auth_date: String(Math.floor(Date.now() / 1000)),
       user: JSON.stringify({ id: 555001, first_name: "Taha" }),
     }, TEST_ENV.BOT_TOKEN);
@@ -514,7 +518,7 @@ describe("Admin Mode & Global Templates (v1.3.0)", () => {
     expect(stRes.status).toBe(200);
     expect(((await stRes.json()) as { is_admin: boolean }).is_admin).toBe(true);
 
-    const initDataGuest = await signInitData({
+    const initDataGuest = await signInitDataForTest({
       auth_date: String(Math.floor(Date.now() / 1000)),
       user: JSON.stringify({ id: 999888, first_name: "Guest" }),
     }, TEST_ENV.BOT_TOKEN);

@@ -306,7 +306,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.6.0",
+      version: "2.6.3",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -600,7 +600,7 @@ export function createApp(options: CreateAppOptions = {}) {
         icon = animated[0].emoji || "✨";
         sampleFileId = animated[0].file_id;
 
-        const maxSamples = Math.min(6, animated.length);
+        const maxSamples = Math.min(2, animated.length);
         const indices = new Set<number>();
         for (let i = 0; i < maxSamples; i++) {
           const idx = maxSamples === 1 ? 0 : Math.round((i * (animated.length - 1)) / (maxSamples - 1));

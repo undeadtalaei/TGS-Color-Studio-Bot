@@ -1844,8 +1844,15 @@ describe("Vision Auto-Anatomy Engine (v2.5.0) — Gemini Vision + Isolated Color
 
     const envWithVision = { ...TEST_ENV, GEMINI_API_KEY: "test_gemini_key_123" };
     const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
-    const adminInit = await makeSignedInitData({ id: 555001, first_name: "Taha", username: "UndeadTalaei" }, TEST_ENV.BOT_TOKEN);
-    const userInit = await makeSignedInitData({ id: 999999, first_name: "Guest" }, TEST_ENV.BOT_TOKEN);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const adminInit = await signInitDataForTest(
+      { user: JSON.stringify({ id: 555001, first_name: "Taha", username: "UndeadTalaei" }), auth_date: String(nowSec) },
+      TEST_ENV.BOT_TOKEN
+    );
+    const userInit = await signInitDataForTest(
+      { user: JSON.stringify({ id: 999999, first_name: "Guest" }), auth_date: String(nowSec) },
+      TEST_ENV.BOT_TOKEN
+    );
 
     const rForb = await app.request(
       "https://api.tgsstudio.local/api/admin/vision-analyze",

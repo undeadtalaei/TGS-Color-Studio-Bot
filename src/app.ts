@@ -868,14 +868,13 @@ export function createApp(options: CreateAppOptions = {}) {
           const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
             catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
           }));
-          const tplPackName = resolveTemplatePack(tpl) || "UtyaDuck";
           const effectiveDuckUrl = isGroupCb
             ? buildGroupStudioUrl(
                 await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || ""),
                 env,
-                `pack_${tplPackName}`
+                "pack_UtyaDuck"
               )
-            : buildMiniAppLink(miniAppBase, apiOrigin, tplPackName);
+            : duckUrl;
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
           const screen = buildDuckGalleryScreen({
             allTemplates: catalog.templates,
@@ -901,13 +900,14 @@ export function createApp(options: CreateAppOptions = {}) {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "قالب پیدا نشد", showAlert: true }, fetchImpl);
             return c.json({ ok: true, handled: "nav_tpl_missing" });
           }
+          const tplPackName = resolveTemplatePack(tpl) || "UtyaDuck";
           const effectiveDuckUrl = isGroupCb
             ? buildGroupStudioUrl(
                 await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || ""),
                 env,
-                "pack_UtyaDuck"
+                `pack_${tplPackName}`
               )
-            : duckUrl;
+            : buildMiniAppLink(miniAppBase, apiOrigin, tplPackName);
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
           await sendOrEdit(
             chatIdCb,

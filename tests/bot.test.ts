@@ -551,3 +551,74 @@ describe("Admin Mode & Global Templates (v1.3.0)", () => {
     expect(pubAfter.templates.length).toBe(0);
   });
 });
+
+describe("GET /api/me/avatar profile photo proxy", () => {
+  it("streams the user's Telegram profile photo when available", async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.includes("/getUserProfilePhotos")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              total_count: 1,
+              photos: [[{ file_id: "avatar_f1", file_unique_id: "u1", width: 160, height: 160 }]],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/getFile")) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { file_id: "avatar_f1", file_path: "photos/file_0.jpg" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/file/bot") && url.includes("photos/file_0.jpg")) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const now = Math.floor(Date.now() / 1000);
+    const initData = await signInitDataForTest(
+      { auth_date: String(now), user: JSON.stringify({ id: 555001, first_name: "Taha" }) },
+      TEST_TOKEN
+    );
+
+    const res = await app.request(
+      "https://api.tgsstudio.local/api/me/avatar",
+      { headers: { Authorization: `tma ${initData}` } },
+      TEST_ENV
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("image/jpeg");
+    const buf = new Uint8Array(await res.arrayBuffer());
+    expect(buf[0]).toBe(0xff);
+  });
+
+  it("returns 204 when user has no profile photos", async () => {
+    const mockFetch: FetchLike = async () =>
+      new Response(JSON.stringify({ ok: true, result: { total_count: 0, photos: [] } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const now = Math.floor(Date.now() / 1000);
+    const initData = await signInitDataForTest(
+      { auth_date: String(now), user: JSON.stringify({ id: 555001, first_name: "Taha" }) },
+      TEST_TOKEN
+    );
+    const res = await app.request(
+      "https://api.tgsstudio.local/api/me/avatar",
+      { headers: { Authorization: `tma ${initData}` } },
+      TEST_ENV
+    );
+    expect(res.status).toBe(204);
+  });
+});

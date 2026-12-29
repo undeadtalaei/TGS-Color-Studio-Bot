@@ -28,6 +28,7 @@ import {
   fetchTelegramFileStream,
   getCustomEmojiStickers,
   getFileMeta,
+  getUserProfilePhotos,
   getStickerSet,
   isOwnedSetName,
   isValidTgsGzip,
@@ -102,7 +103,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.11.1");
+  url.searchParams.set("v", "4.12.0");
   return url.toString();
 }
 
@@ -168,7 +169,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.3.3",
+      version: "1.4.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -763,6 +764,41 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+
+  app.get("/api/me/avatar", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    const userId = auth.user.id;
+    try {
+      const photos = await getUserProfilePhotos(env.BOT_TOKEN, userId, 1, fetchImpl);
+      const firstSet = photos?.photos?.[0];
+      if (!firstSet || firstSet.length === 0) {
+        return c.body(null, 204);
+      }
+      // Pick best crisp medium photo (prefer ~160-320px for fast avatar loading)
+      const sorted = [...firstSet].sort((a, b) => (a.width || 0) - (b.width || 0));
+      const chosen = sorted.find((p) => (p.width || 0) >= 160) || sorted[sorted.length - 1];
+      const meta = await getFileMeta(env.BOT_TOKEN, chosen.file_id, fetchImpl);
+      if (!meta.file_path) {
+        return c.body(null, 204);
+      }
+      const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+      const bytes = await upstream.arrayBuffer();
+      const ct = upstream.headers.get("content-type") || "image/jpeg";
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "Content-Type": ct,
+          "Cache-Control": "private, max-age=3600",
+          "Access-Control-Allow-Origin": resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS),
+          Vary: "Origin",
+        },
+      });
+    } catch {
+      return c.body(null, 204);
+    }
+  });
+
   app.post("/api/publish", async (c) => {
     const env = getEnv(c);
     const auth = c.get("auth");
@@ -782,6 +818,11 @@ export function createApp(options: CreateAppOptions = {}) {
       stickerTypeRaw === "custom_emoji" ? "custom_emoji" : "regular";
     const existingSetName = String(fd.get("set_name") || "").trim();
     const shouldNotify = String(fd.get("notify") || "") === "1";
+    const reqDelayRaw = Number(fd.get("chunk_delay_ms") || 0);
+    const effectivePaceMs =
+      Number.isFinite(reqDelayRaw) && reqDelayRaw >= 100
+        ? Math.min(2500, Math.round(reqDelayRaw))
+        : floodPaceMs;
 
     const rawFiles = fd.getAll("files");
     const rawEmojis = fd.getAll("emojis").map((v) => String(v || "✨"));
@@ -820,6 +861,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     let activeSetName = existingSetName;
     let addedSoFar = 0;
+    const itemResults: Array<{ index: number; fileName: string; ok: boolean; error?: string; retry_after?: number }> = [];
     try {
       const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
       let created = false;
@@ -833,14 +875,18 @@ export function createApp(options: CreateAppOptions = {}) {
         );
         created = true;
         addedSoFar = items.length;
+        for (let i = 0; i < items.length; i++) {
+          itemResults.push({ index: i, fileName: items[i].fileName, ok: true });
+        }
       } else {
         if (!isOwnedSetName(activeSetName, userId, botUsername)) {
           return c.json({ ok: false, error: "Forbidden: set_name is not owned by this user and bot" }, 403);
         }
         for (let i = 0; i < items.length; i++) {
-          if (i > 0) await paceFloodControl(floodPaceMs);
+          if (i > 0) await paceFloodControl(effectivePaceMs);
           await addStickerToSet(env.BOT_TOKEN, { userId, name: activeSetName, item: items[i] }, fetchImpl);
           addedSoFar++;
+          itemResults.push({ index: i, fileName: items[i].fileName, ok: true });
         }
       }
 
@@ -871,6 +917,8 @@ export function createApp(options: CreateAppOptions = {}) {
         set_name: activeSetName,
         url: packUrl,
         added: addedSoFar,
+        item_results: itemResults,
+        adaptive_delay_ms: effectivePaceMs,
       });
     } catch (err) {
       const isTgErr = err instanceof TelegramApiError;
@@ -885,6 +933,19 @@ export function createApp(options: CreateAppOptions = {}) {
           retry_after: isTgErr ? err.retryAfter ?? null : null,
           set_name: activeSetName && (existingSetName || addedSoFar > 0) ? activeSetName : null,
           added_before_error: addedSoFar,
+          item_results: [
+            ...itemResults,
+            ...(addedSoFar < items.length
+              ? [{
+                  index: addedSoFar,
+                  fileName: items[addedSoFar]?.fileName || `sticker_${addedSoFar + 1}.tgs`,
+                  ok: false,
+                  error: err instanceof Error ? err.message : "Publish failed",
+                  retry_after: isTgErr ? err.retryAfter ?? undefined : undefined,
+                }]
+              : []),
+          ],
+          adaptive_delay_ms: isTgErr && err.retryAfter ? Math.min(2000, Math.max(effectivePaceMs + 350, 900)) : effectivePaceMs,
         },
         status
       );

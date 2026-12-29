@@ -400,3 +400,30 @@ export async function answerCallbackQuery(
     fetchImpl
   );
 }
+
+export interface TelegramPhotoSize {
+  file_id: string;
+  file_unique_id: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+export interface TelegramUserProfilePhotos {
+  total_count: number;
+  photos: TelegramPhotoSize[][];
+}
+
+export async function getUserProfilePhotos(
+  token: string,
+  userId: number,
+  limit = 1,
+  fetchImpl: FetchLike = fetch
+): Promise<TelegramUserProfilePhotos> {
+  return callTelegramApi<TelegramUserProfilePhotos>(
+    token,
+    "getUserProfilePhotos",
+    { user_id: userId, limit },
+    fetchImpl
+  );
+}

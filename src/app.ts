@@ -490,6 +490,17 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const botVersion = "3.0.0";
 
+    const safeAnswerCallback = async (
+      callbackQueryId: string,
+      opts?: { text?: string; showAlert?: boolean }
+    ): Promise<void> => {
+      try {
+        await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId, ...opts }, fetchImpl);
+      } catch {
+        // Non-fatal if Telegram already expired or answered the callback query
+      }
+    };
+
     const sendOrEdit = async (
       chatIdTarget: number,
       messageIdTarget: number | undefined,
@@ -2169,10 +2180,9 @@ export function createApp(options: CreateAppOptions = {}) {
         await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
         return c.json({ ok: true, handled: "callback_noop" });
       } catch (err) {
-        await answerCallbackQuery(
-          env.BOT_TOKEN,
-          { callbackQueryId: cq.id, text: err instanceof Error ? err.message.slice(0, 180) : "خطا", showAlert: true },
-          fetchImpl
+        await safeAnswerCallback(
+          cq.id,
+          { text: err instanceof Error ? err.message.slice(0, 180) : "خطا در پردازش دکمه", showAlert: true }
         );
         return c.json({ ok: false, error: err instanceof Error ? err.message : "Callback error" }, 200);
       }

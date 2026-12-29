@@ -2,7 +2,7 @@ import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js
 import type { FetchLike } from "./telegram-api.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-hydrogen";
+const DEFAULT_GEMINI_MODEL = "gemini-helium";
 const VALID_ROLES = new Set<AnatomyRole>([
   "body",
   "stroke",
@@ -14,7 +14,7 @@ const VALID_ROLES = new Set<AnatomyRole>([
 
 const VISION_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const VISION_CACHE_MAX = 64;
-const VISION_REQUEST_TIMEOUT_MS = 28000;
+const VISION_REQUEST_TIMEOUT_MS = 20000;
 
 export interface VisionImageInput {
   mimeType: string;
@@ -330,7 +330,15 @@ export async function analyzePackWithVision(params: {
       { text: promptText },
     ];
 
-    const candidateModels = [model];
+    const candidateModels = Array.from(
+      new Set([
+        model,
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+      ].filter((m) => Boolean(m && m.trim())))
+    );
 
     const payload = JSON.stringify({
       contents: [{ role: "user", parts: requestParts }],

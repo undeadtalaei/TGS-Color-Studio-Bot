@@ -2,7 +2,7 @@ import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js
 import type { FetchLike } from "./telegram-api.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.0-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 const VALID_ROLES = new Set<AnatomyRole>([
   "body",
   "stroke",
@@ -170,8 +170,8 @@ export async function analyzePackWithVision(params: {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      if (res.status === 404 && !params.env.GEMINI_VISION_MODEL && model !== "gemini-1.5-flash") {
-        const fbModel = "gemini-1.5-flash";
+      if (res.status === 404 && !params.env.GEMINI_VISION_MODEL && model !== "gemini-2.5-flash-lite") {
+        const fbModel = "gemini-2.5-flash-lite";
         const fbEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${fbModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
         const fbRes = await fetchImpl(fbEndpoint, {
           method: "POST",

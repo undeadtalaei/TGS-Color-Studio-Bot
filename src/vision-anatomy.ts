@@ -230,15 +230,9 @@ async function fetchWithTimeout(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  timeoutMs = VISION_REQUEST_TIMEOUT_MS
+  _timeoutMs?: number
 ): Promise<Response> {
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    return await fetchImpl(url, { ...init, signal: controller?.signal });
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  return fetchImpl(url, init);
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -349,12 +343,11 @@ export async function analyzePackWithVision(params: {
         headers: { "Content-Type": "application/json" },
         body: payload,
       };
-      const timeoutForModel = targetModel.includes("carbon") ? 28000 : 18000;
-      let resp = await fetchWithTimeout(fetchImpl, ep, reqInit, timeoutForModel);
+      let resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
       if (resp.status === 503 || resp.status === 429) {
         const jitter = 400 + Math.floor(Math.random() * 450);
         await sleepMs(jitter);
-        resp = await fetchWithTimeout(fetchImpl, ep, reqInit, timeoutForModel);
+        resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
       }
       return resp;
     };
@@ -417,14 +410,7 @@ export async function analyzePackWithVision(params: {
           latencyMs: Date.now() - startedAt,
         };
       } catch (err) {
-        const isAbort =
-          (err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message))) ||
-          String(err || "").toLowerCase().includes("abort");
-        lastError = isAbort
-          ? `مهلت زمانی مدل ${m} تمام شد — در حال تلاش با مدل بعدی`
-          : err instanceof Error
-            ? err.message
-            : "Vision request failed";
+        lastError = err instanceof Error ? err.message : "Vision request failed";
         lastReason = "api_error";
       }
     }

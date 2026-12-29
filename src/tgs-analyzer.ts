@@ -789,11 +789,14 @@ export function analyzePackAnatomy(
   }
   if (!bodyAnchor && workingList.length > 0) bodyAnchor = workingList[0];
 
+  const perceivedLum = (rgb: Rgb): number => (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) / 2.55;
   const bodyHsl = bodyAnchor ? rgbToHsl(bodyAnchor.rgb.r, bodyAnchor.rgb.g, bodyAnchor.rgb.b) : { h: 0, s: 0, l: 50 };
+  const bodyLum = bodyAnchor ? perceivedLum(bodyAnchor.rgb) : 50;
   const bodyIsAchromatic = bodyHsl.s < 14;
 
   const parts: PackColorPart[] = workingList.map((cl) => {
     const hsl = rgbToHsl(cl.rgb.r, cl.rgb.g, cl.rgb.b);
+    const lum = perceivedLum(cl.rgb);
     const cov = Number((cl.stickerIndices.size / sampleCount).toFixed(2));
     let role: AnatomyRole = "protected";
     let label = "جزئیات ثابت";
@@ -819,14 +822,15 @@ export function analyzePackAnatomy(
         role = "protected";
         label = "گونه / دهان";
       } else if (sameFamily) {
-        const isBrighterThanBody = hsl.l >= bodyHsl.l + 5;
+        const isBrighterThanBody = hsl.l >= bodyHsl.l + 5 || lum >= bodyLum + 4.5;
+        const isDarkerThanBody = hsl.l <= bodyHsl.l - 4 || lum <= bodyLum - 4;
         if (isBrighterThanBody && bodyHsl.l >= 24) {
           role = "highlight";
           label = "هایلایت بدنه";
-        } else if ((cl.strokeCount > cl.fillCount && hsl.l <= bodyHsl.l - 4) || hsl.l <= bodyHsl.l - 17) {
+        } else if ((cl.strokeCount > cl.fillCount && isDarkerThanBody) || hsl.l <= bodyHsl.l - 17 || lum <= bodyLum - 15) {
           role = "stroke";
           label = "دورخط بدنه";
-        } else if (hsl.l <= bodyHsl.l - 6) {
+        } else if (hsl.l <= bodyHsl.l - 6 || lum <= bodyLum - 6) {
           role = "shadow";
           label = "سایه بدنه";
         } else if (isBrighterThanBody) {

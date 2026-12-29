@@ -2042,7 +2042,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
         return new Response(JSON.stringify({ ok: true, result: { file_id: body.file_id, file_path: `${body.file_id}.tgs` } }), { status: 200 });
       }
       if (url.includes("/file/bot")) {
-        return new Response(cherryBytes, { status: 200 });
+        return new Response(new Blob([cherryBytes as BlobPart]), { status: 200 });
       }
       if (url.includes("/sendMessage")) {
         const body = JSON.parse(String(init?.body || "{}")) as { reply_markup?: { inline_keyboard?: typeof lastKeyboard } };
@@ -2220,7 +2220,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
         return new Response(JSON.stringify({ ok: true, result: { file_id: "FROG_1", file_path: "frog.tgs" } }), { status: 200 });
       }
       if (url.includes("/file/bot")) {
-        return new Response(frogBytes, { status: 200 });
+        return new Response(new Blob([frogBytes as BlobPart]), { status: 200 });
       }
       if (url.includes("/sendMessage") || url.includes("/editMessageText")) {
         const body = JSON.parse(String(init?.body || "{}")) as { reply_markup?: { inline_keyboard?: typeof lastKeyboard } };

@@ -102,7 +102,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.10.0");
+  url.searchParams.set("v", "4.11.0");
   return url.toString();
 }
 
@@ -168,7 +168,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.3.1",
+      version: "1.3.2",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });

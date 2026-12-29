@@ -66,7 +66,8 @@ import {
 } from "./global-store.js";
 import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
-import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey, type VisionImageInput } from "./vision-anatomy.js";
+import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey,
+  hasConfiguredVisionProvider, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,
   answerCallbackQuery,
@@ -136,6 +137,9 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     GEMINI_API_KEY: bindings.GEMINI_API_KEY || procEnv.GEMINI_API_KEY || "",
     GEMINI_API_KEYS: bindings.GEMINI_API_KEYS || procEnv.GEMINI_API_KEYS || "",
     GEMINI_VISION_MODEL: bindings.GEMINI_VISION_MODEL || procEnv.GEMINI_VISION_MODEL || "",
+    OPENROUTER_API_KEY: bindings.OPENROUTER_API_KEY || procEnv.OPENROUTER_API_KEY || "",
+    OPENROUTER_VISION_MODEL: bindings.OPENROUTER_VISION_MODEL || procEnv.OPENROUTER_VISION_MODEL || "",
+    AI_PROVIDER_ORDER: bindings.AI_PROVIDER_ORDER || procEnv.AI_PROVIDER_ORDER || "gemini,openrouter",
   };
 }
 
@@ -838,7 +842,7 @@ export function createApp(options: CreateAppOptions = {}) {
       });
 
       let visionNote: string | undefined;
-      if (hasConfiguredGeminiKey(env) && thumbImages.length > 0) {
+      if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
         const vRes = await analyzePackWithVision({
           env,
           profile: analyzed,
@@ -851,7 +855,7 @@ export function createApp(options: CreateAppOptions = {}) {
         } else {
           visionNote = vRes.error || "آناتومی با موتور هوشمند داخلی تحلیل شد.";
         }
-      } else if (!hasConfiguredGeminiKey(env)) {
+      } else if (!hasConfiguredVisionProvider(env)) {
         visionNote = "تحلیل با موتور آناتومی هوشمند داخلی انجام شد.";
       }
 
@@ -1778,7 +1782,7 @@ export function createApp(options: CreateAppOptions = {}) {
             await sendOrEdit(
               chatIdCb,
               msgIdCb,
-              buildPackLearnEditorScreen(profile, { manualMode: false, hasVisionKey: hasConfiguredGeminiKey(env), visionNote }),
+              buildPackLearnEditorScreen(profile, { manualMode: false, hasVisionKey: hasConfiguredVisionProvider(env), visionNote }),
               threadIdCb
             );
             return c.json({ ok: true, handled: "learn_editor_opened", set_name: profile.setName, parts: profile.parts.length });
@@ -1819,7 +1823,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 { callbackQueryId: cq.id, text: `${draft.profile.parts[idx].hex} ➔ ${meta.emoji} ${meta.label}` },
                 fetchImpl
               );
-              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredGeminiKey(env), visionNote: draft.visionNote }), threadIdCb);
+              await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredVisionProvider(env), visionNote: draft.visionNote }), threadIdCb);
               return c.json({ ok: true, handled: "learn_role_cycled", idx, role: nextRole });
             }
           }
@@ -1832,7 +1836,7 @@ export function createApp(options: CreateAppOptions = {}) {
               { callbackQueryId: cq.id, text: draft.profile.preserveProps ? "حفظ اشیا فرعی روشن شد 🛡" : "حفظ اشیا فرعی خاموش شد" },
               fetchImpl
             );
-            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredGeminiKey(env), visionNote: draft.visionNote }), threadIdCb);
+            await sendOrEdit(chatIdCb, msgIdCb, buildPackLearnEditorScreen(draft.profile, { manualMode: draft.manualMode, hasVisionKey: hasConfiguredVisionProvider(env), visionNote: draft.visionNote }), threadIdCb);
             return c.json({ ok: true, handled: "learn_props_toggled", preserveProps: draft.profile.preserveProps });
           }
 
@@ -1849,7 +1853,7 @@ export function createApp(options: CreateAppOptions = {}) {
               msgIdCb,
               buildPackLearnEditorScreen(draft.profile, {
                 manualMode: draft.manualMode,
-                hasVisionKey: hasConfiguredGeminiKey(env),
+                hasVisionKey: hasConfiguredVisionProvider(env),
                 visionNote: draft.visionNote,
               }),
               threadIdCb
@@ -1858,7 +1862,7 @@ export function createApp(options: CreateAppOptions = {}) {
           }
 
           if (data === "lrn:vision") {
-            if (!hasConfiguredGeminiKey(env)) {
+            if (!hasConfiguredVisionProvider(env)) {
               await answerCallbackQuery(
                 env.BOT_TOKEN,
                 {
@@ -1895,7 +1899,7 @@ export function createApp(options: CreateAppOptions = {}) {
               msgIdCb,
               buildPackLearnEditorScreen(draft.profile, {
                 manualMode: draft.manualMode,
-                hasVisionKey: hasConfiguredGeminiKey(env),
+                hasVisionKey: hasConfiguredVisionProvider(env),
                 visionNote: draft.visionNote,
               }),
               threadIdCb
@@ -2883,7 +2887,7 @@ export function createApp(options: CreateAppOptions = {}) {
         learnDrafts.set(String(chatId), { profile, sampleLottie, thumbImages, manualMode: false, visionNote, updatedAt: Date.now() });
         const screen = buildPackLearnEditorScreen(profile, {
           manualMode: false,
-          hasVisionKey: hasConfiguredGeminiKey(env),
+          hasVisionKey: hasConfiguredVisionProvider(env),
           visionNote,
         });
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {

@@ -16,6 +16,8 @@ const VISION_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const VISION_CACHE_MAX = 64;
 const VISION_REQUEST_TIMEOUT_MS = 18000;
 const KEY_QUOTA_COOLDOWN_MS = 1000 * 60 * 5; // 5 minutes fast circuit-breaker on 429
+const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_OPENROUTER_MODELS = ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free"];
 
 export interface VisionImageInput {
   mimeType: string;
@@ -265,6 +267,115 @@ function sleepMs(ms: number): Promise<void> {
  * - Clean Persian diagnostic messages (never dumps raw JSON into Telegram chat)
  * - Deduplicates inflight requests + 12h LRU cache
  */
+
+async function tryOpenRouterVision(params: {
+  env: AppEnv;
+  profile: PackProfile;
+  images: VisionImageInput[];
+  isIsolatedColorMap: boolean;
+  fetchImpl: FetchLike;
+}): Promise<{ ok: boolean; model: string; entry?: CachedVisionEntry; error?: string; quotaHit?: boolean }> {
+  const apiKey = (params.env.OPENROUTER_API_KEY || "").trim();
+  if (!apiKey) return { ok: false, model: "openrouter", error: "OPENROUTER_API_KEY ثبت نشده است" };
+
+  const keyHash = fastHash(`or:${apiKey}`);
+  if ((keyCooldownUntil.get(keyHash) || 0) > Date.now()) {
+    return { ok: false, model: "openrouter", error: "سهمیه OpenRouter موقتاً تکمیل است", quotaHit: true };
+  }
+
+  const configuredModel = (params.env.OPENROUTER_VISION_MODEL || "").trim();
+  const models = Array.from(new Set([configuredModel, ...DEFAULT_OPENROUTER_MODELS].filter(Boolean)));
+  const promptText = buildVisionPrompt(params.profile, params.isIsolatedColorMap);
+
+  const contentParts: Array<Record<string, unknown>> = [
+    { type: "text", text: promptText },
+    ...params.images.map((img) => ({
+      type: "image_url",
+      image_url: { url: `data:${img.mimeType || "image/webp"};base64,${img.base64}` },
+    })),
+  ];
+
+  let lastErr = "پاسخی از OpenRouter دریافت نشد";
+  for (const m of models) {
+    try {
+      const res = await fetchWithTimeout(
+        params.fetchImpl,
+        OPENROUTER_CHAT_URL,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+            "X-Title": "TGS Color Studio",
+          },
+          body: JSON.stringify({
+            model: m,
+            temperature: 0.12,
+            messages: [{ role: "user", content: contentParts }],
+          }),
+        },
+        VISION_REQUEST_TIMEOUT_MS
+      );
+      if (res.status === 429) {
+        keyCooldownUntil.set(keyHash, Date.now() + KEY_QUOTA_COOLDOWN_MS);
+        return { ok: false, model: m, error: "سهمیه OpenRouter موقتاً تکمیل است", quotaHit: true };
+      }
+      if (!res.ok) {
+        lastErr = `OpenRouter HTTP ${res.status}`;
+        continue;
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
+      };
+      const rawContent = data?.choices?.[0]?.message?.content;
+      const rawText = Array.isArray(rawContent)
+        ? rawContent.map((c) => c.text || "").join("")
+        : String(rawContent || "");
+      const parsed = parseVisionJson(rawText);
+      if (!parsed) {
+        lastErr = "خروجی JSON از OpenRouter نامعتبر بود";
+        continue;
+      }
+      const partsMap: Record<string, { role: AnatomyRole; labelFa?: string }> = {};
+      for (const item of Array.isArray(parsed.parts) ? parsed.parts : []) {
+        if (!item?.hex || !item?.role) continue;
+        const roleClean = String(item.role).trim().toLowerCase() as AnatomyRole;
+        if (!VALID_ROLES.has(roleClean)) continue;
+        partsMap[normalizeHex(item.hex)] = {
+          role: roleClean,
+          labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
+        };
+      }
+      const entry: CachedVisionEntry = {
+        expiresAt: Date.now() + VISION_CACHE_TTL_MS,
+        model: `openrouter:${m}`,
+        characterNameFa:
+          typeof parsed.characterNameFa === "string" && parsed.characterNameFa.trim()
+            ? parsed.characterNameFa.trim().slice(0, 40)
+            : undefined,
+        icon: typeof parsed.icon === "string" && parsed.icon.trim() ? parsed.icon.trim().slice(0, 4) : undefined,
+        accentLabelFa:
+          typeof parsed.accentLabelFa === "string" && parsed.accentLabelFa.trim()
+            ? parsed.accentLabelFa.trim().slice(0, 28)
+            : undefined,
+        summaryFa:
+          typeof parsed.summaryFa === "string" && parsed.summaryFa.trim()
+            ? parsed.summaryFa.trim().slice(0, 220)
+            : undefined,
+        partsMap,
+      };
+      return { ok: true, model: entry.model, entry };
+    } catch (err) {
+      lastErr = err instanceof Error && /abort/i.test(err.message) ? "تایم‌اوت OpenRouter" : "خطای اتصال به OpenRouter";
+    }
+  }
+  return { ok: false, model: "openrouter", error: lastErr };
+}
+
+export function hasConfiguredVisionProvider(env: AppEnv): boolean {
+  return hasConfiguredGeminiKey(env) || Boolean((env.OPENROUTER_API_KEY || "").trim());
+}
+
 export async function analyzePackWithVision(params: {
   env: AppEnv;
   profile: PackProfile;
@@ -274,12 +385,13 @@ export async function analyzePackWithVision(params: {
 }): Promise<VisionAnatomyResult> {
   const startedAt = Date.now();
   const apiKeys = collectGeminiApiKeys(params.env);
-  if (apiKeys.length === 0) {
+  const hasOpenRouter = Boolean((params.env.OPENROUTER_API_KEY || "").trim());
+  if (apiKeys.length === 0 && !hasOpenRouter) {
     return {
       ok: false,
       profile: params.profile,
       reason: "missing_key",
-      error: "کلید GEMINI_API_KEY ثبت نشده — از موتور هوشمند داخلی استفاده شد.",
+      error: "هیچ کلید AI (Gemini / OpenRouter) ثبت نشده — از موتور داخلی استفاده شد.",
       latencyMs: Date.now() - startedAt,
     };
   }
@@ -485,6 +597,36 @@ export async function analyzePackWithVision(params: {
       if (!keyQuotaHit) {
         // Non-quota failure on a key: try next key if available
         continue;
+      }
+    }
+
+    const providerOrder = (params.env.AI_PROVIDER_ORDER || "gemini,openrouter")
+      .toLowerCase()
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (providerOrder.includes("openrouter") && hasOpenRouter) {
+      const orRes = await tryOpenRouterVision({
+        env: params.env,
+        profile: params.profile,
+        images: validImages,
+        isIsolatedColorMap: Boolean(params.isIsolatedColorMap),
+        fetchImpl,
+      });
+      if (orRes.ok && orRes.entry) {
+        writeCache(cacheKey, orRes.entry);
+        return {
+          ok: true,
+          profile: applyCachedToProfile(params.profile, orRes.entry),
+          model: orRes.model,
+          cached: false,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      if (orRes.error) {
+        lastError = orRes.error;
+        if (orRes.quotaHit) lastReason = "quota_exceeded";
       }
     }
 

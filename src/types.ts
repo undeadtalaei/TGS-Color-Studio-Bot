@@ -14,6 +14,9 @@ export interface AppEnv {
   GEMINI_API_KEY?: string;
   GEMINI_API_KEYS?: string;
   GEMINI_VISION_MODEL?: string;
+  OPENROUTER_API_KEY?: string;
+  OPENROUTER_VISION_MODEL?: string;
+  AI_PROVIDER_ORDER?: string;
 }
 
 export interface TelegramUser {

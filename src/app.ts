@@ -790,7 +790,7 @@ export function createApp(options: CreateAppOptions = {}) {
         headers: {
           "Content-Type": ct,
           "Cache-Control": "private, max-age=3600",
-          "Access-Control-Allow-Origin": resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS),
+          "Access-Control-Allow-Origin": resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS || DEFAULT_ORIGIN),
           Vary: "Origin",
         },
       });

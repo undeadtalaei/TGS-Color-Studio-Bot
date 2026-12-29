@@ -26,7 +26,9 @@ import {
   buildAdminListScreen,
   buildDuckGalleryScreen,
   buildGroupHelpScreen,
+  buildGroupPackCard,
   buildGroupQuickPickerKeyboard,
+  buildGroupSettingsScreen,
   buildGroupWelcomeScreen,
   buildHelpScreen,
   buildHomeScreen,
@@ -46,6 +48,7 @@ import {
   readGlobalCatalog,
   upsertGlobalTemplate,
 } from "./global-store.js";
+import { GroupSettingsManager } from "./group-store.js";
 import {
   addStickerToSet,
   answerCallbackQuery,
@@ -56,12 +59,14 @@ import {
   escapeHtml,
   extractPackNameFromText,
   fetchTelegramFileStream,
+  getChatMember,
   getCustomEmojiStickers,
   getFileMeta,
   getUserProfilePhotos,
   getStickerSet,
   isOwnedSetName,
   isValidTgsGzip,
+  sanitizeEmoji,
   paceFloodControl,
   resolveBotUsername,
   getTelegramWebhookInfo,
@@ -215,19 +220,40 @@ export function createApp(options: CreateAppOptions = {}) {
   const floodPaceMs = options.floodPaceMs ?? 420;
   const groupCooldownMs = options.groupCooldownMs ?? 8000;
   const msgLockMs = options.msgLockMs ?? 2500;
+  const groupStore = new GroupSettingsManager();
   const userGroupCooldowns = new Map<string, number>();
   const msgActionLocks = new Map<string, number>();
+  const groupAdminCache = new Map<string, { ok: boolean; until: number }>();
 
-  const checkGroupUserCooldown = (chatId: number, userId: number): number => {
-    if (groupCooldownMs <= 0) return 0;
+  const checkGroupUserCooldown = (chatId: number, userId: number, overrideMs?: number): number => {
+    const effectiveMs = typeof overrideMs === "number" ? overrideMs : groupCooldownMs;
+    if (effectiveMs <= 0) return 0;
     const now = Date.now();
     const key = `${chatId}:${userId}`;
     const last = userGroupCooldowns.get(key) || 0;
-    const rem = last + groupCooldownMs - now;
+    const rem = last + effectiveMs - now;
     if (rem > 0) return Math.ceil(rem / 1000);
     if (userGroupCooldowns.size > 1000) userGroupCooldowns.clear();
     userGroupCooldowns.set(key, now);
     return 0;
+  };
+
+  const isGroupAdmin = async (env: AppEnv, chatId: number, userId?: number): Promise<boolean> => {
+    if (!userId) return false;
+    if (isAdminUser(env, userId)) return true;
+    const now = Date.now();
+    const key = `${chatId}:${userId}`;
+    const cached = groupAdminCache.get(key);
+    if (cached && cached.until > now) return cached.ok;
+    try {
+      const member = await getChatMember(env.BOT_TOKEN, chatId, userId, fetchImpl);
+      const ok = member?.status === "creator" || member?.status === "administrator";
+      if (groupAdminCache.size > 500) groupAdminCache.clear();
+      groupAdminCache.set(key, { ok, until: now + 60_000 });
+      return ok;
+    } catch {
+      return false;
+    }
   };
 
   const acquireMessageLock = (chatId: number, messageId: number): boolean => {
@@ -264,7 +290,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.1.0",
+      version: "2.2.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -366,7 +392,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.1.0";
+    const botVersion = "2.2.0";
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -728,6 +754,112 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: true, handled: "nav_tpl", template_id: tpl.id });
         }
 
+        // ---- Group Settings Callbacks (Group Admins Only) ----
+        if (data.startsWith("gs:")) {
+          if (!isGroupCb) {
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "این پنل مخصوص گروه‌هاست" }, fetchImpl);
+            return c.json({ ok: true, handled: "gs_private_ignored" });
+          }
+          const allowed = await isGroupAdmin(env, chatIdCb, fromId);
+          if (!allowed) {
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: "⛔️ فقط ادمین‌های گروه می‌توانند تنظیمات را تغییر دهند", showAlert: true },
+              fetchImpl
+            );
+            return c.json({ ok: true, handled: "gs_forbidden" });
+          }
+          const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
+            () => env.BOT_USERNAME || ""
+          );
+          const groupStudioUrl = buildGroupStudioUrl(botUsername, env, "studio");
+          const chatTitle = cq.message?.chat?.title;
+
+          if (data === "gs:open") {
+            const settings = await groupStore.getSettings(env, chatIdCb, chatTitle, fetchImpl);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_open" });
+          }
+
+          if (data === "gs:toggle_on") {
+            const { settings } = await groupStore.updateSettings(
+              env,
+              chatIdCb,
+              (cur) => ({ ...cur, title: chatTitle || cur.title, enabled: !cur.enabled, updatedBy: fromId }),
+              `chore(groups): toggle enabled for group ${chatIdCb}`,
+              fetchImpl
+            );
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: settings.enabled ? "ربات در گروه روشن شد ✅" : "ربات در گروه خاموش شد ⛔️" },
+              fetchImpl
+            );
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_toggle_on", enabled: settings.enabled });
+          }
+
+          if (data === "gs:toggle_admins") {
+            const { settings } = await groupStore.updateSettings(
+              env,
+              chatIdCb,
+              (cur) => ({ ...cur, title: chatTitle || cur.title, adminsOnly: !cur.adminsOnly, updatedBy: fromId }),
+              `chore(groups): toggle adminsOnly for group ${chatIdCb}`,
+              fetchImpl
+            );
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: settings.adminsOnly ? "دسترسی محدود به ادمین‌ها شد 🛡" : "دسترسی برای همه اعضا باز شد 👥" },
+              fetchImpl
+            );
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_toggle_admins", adminsOnly: settings.adminsOnly });
+          }
+
+          if (data.startsWith("gs:cd:")) {
+            const sec = Math.max(0, Math.min(60, Number(data.slice(6)) || 8));
+            const { settings } = await groupStore.updateSettings(
+              env,
+              chatIdCb,
+              (cur) => ({ ...cur, title: chatTitle || cur.title, cooldownSec: sec, updatedBy: fromId }),
+              `chore(groups): set cooldown ${sec}s for group ${chatIdCb}`,
+              fetchImpl
+            );
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: `فاصله ضداسپم روی ${sec} ثانیه تنظیم شد ✓` },
+              fetchImpl
+            );
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_cooldown", cooldownSec: sec });
+          }
+
+          if (data.startsWith("gs:theme:")) {
+            const tk = data.slice(9).trim();
+            const themeMap: Record<string, { mode: "template"; query: string; label: string } | null> = {
+              obsidian: { mode: "template", query: "آبسیدین", label: "اردک آبسیدین طلایی" },
+              chrome: { mode: "template", query: "کروم", label: "اردک کروم هفت‌رنگ" },
+              lime: { mode: "template", query: "نئون لایم", label: "اردک نئون لایم" },
+              clear: null,
+            };
+            const nextTheme = tk in themeMap ? themeMap[tk] : null;
+            const { settings } = await groupStore.updateSettings(
+              env,
+              chatIdCb,
+              (cur) => ({ ...cur, title: chatTitle || cur.title, defaultTheme: nextTheme, updatedBy: fromId }),
+              `chore(groups): update default theme for group ${chatIdCb}`,
+              fetchImpl
+            );
+            await answerCallbackQuery(
+              env.BOT_TOKEN,
+              { callbackQueryId: cq.id, text: nextTheme ? `تم پیش‌فرض گروه: ${nextTheme.label} ✓` : "تم پیش‌فرض گروه حذف شد" },
+              fetchImpl
+            );
+            await sendOrEdit(chatIdCb, msgIdCb, buildGroupSettingsScreen(settings, groupStudioUrl), threadIdCb);
+            return c.json({ ok: true, handled: "gs_theme", theme: nextTheme?.label || null });
+          }
+        }
+
         if (data.startsWith("rc:")) {
           const presetKey = data.slice(3).trim();
           const replyTgs = extractTgsFileFromMessage(cq.message?.reply_to_message);
@@ -749,7 +881,28 @@ export function createApp(options: CreateAppOptions = {}) {
           }
 
           if (isGroupCb) {
-            const remSec = checkGroupUserCooldown(chatIdCb, fromId);
+            const gSettings = await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl);
+            if (!gSettings.enabled) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: "⛔️ ربات توسط ادمین در این گروه غیرفعال شده است", showAlert: true },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "group_disabled" });
+            }
+            if (gSettings.adminsOnly) {
+              const okAdm = await isGroupAdmin(env, chatIdCb, fromId);
+              if (!okAdm) {
+                await answerCallbackQuery(
+                  env.BOT_TOKEN,
+                  { callbackQueryId: cq.id, text: "🛡 استفاده از ربات در این گروه فقط برای ادمین‌ها باز است", showAlert: true },
+                  fetchImpl
+                );
+                return c.json({ ok: true, handled: "group_admins_only" });
+              }
+            }
+            const effectiveCdMs = gSettings.updatedAt > 0 ? gSettings.cooldownSec * 1000 : groupCooldownMs;
+            const remSec = checkGroupUserCooldown(chatIdCb, fromId, effectiveCdMs);
             if (remSec > 0) {
               await answerCallbackQuery(
                 env.BOT_TOKEN,
@@ -953,6 +1106,286 @@ export function createApp(options: CreateAppOptions = {}) {
         );
         const groupStudioUrl = buildGroupStudioUrl(resolvedBot, env, "studio");
         const groupDuckUrl = buildGroupStudioUrl(resolvedBot, env, "pack_UtyaDuck");
+        const gSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+        const effectiveCdMs = gSettings.updatedAt > 0 ? gSettings.cooldownSec * 1000 : groupCooldownMs;
+
+        // ---- Group Admin Commands (/gsettings, /settheme, /addtogroup) ----
+        if (cmd === "gsettings" || cmd === "settings") {
+          const allowed = await isGroupAdmin(env, chatId, senderId);
+          if (!allowed) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "⛔️ فقط ادمین‌های گروه به پنل تنظیمات (<code>/gsettings</code>) دسترسی دارند.",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "gsettings_forbidden" });
+          }
+          const screen = buildGroupSettingsScreen(gSettings, groupStudioUrl);
+          await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "gsettings_panel" });
+        }
+
+        if (cmd === "settheme") {
+          const allowed = await isGroupAdmin(env, chatId, senderId);
+          if (!allowed) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "⛔️ فقط ادمین‌های گروه می‌توانند تم اختصاصی گروه را تنظیم کنند.",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "settheme_forbidden" });
+          }
+          if (!arg) {
+            const curLabel = gSettings.defaultTheme ? `<b>${escapeHtml(gSettings.defaultTheme.label)}</b>` : "تنظیم‌نشده";
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              `🎨 تم فعلی گروه: ${curLabel}\n\nبرای تنظیم: <code>/settheme آبسیدین</code> یا <code>/settheme #C2E755</code>\nبرای حذف: <code>/settheme off</code>`,
+              {
+                inline_keyboard: [
+                  [
+                    btnGlass("⚙️ تنظیمات گروه", { callback_data: "gs:open" }),
+                    btnGlass("✖️ بستن", { callback_data: "nav:close" }),
+                  ],
+                ],
+              },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "settheme_status" });
+          }
+
+          if (/^(off|none|clear|خاموش|حذف|پاک)$/i.test(arg)) {
+            await groupStore.updateSettings(
+              env,
+              chatId,
+              (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: null, updatedBy: senderId }),
+              `chore(groups): clear default theme for group ${chatId}`,
+              fetchImpl
+            );
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "✅ تم اختصاصی گروه حذف شد. از این به بعد دستور <code>/c</code> منوی انتخاب رنگ را باز می‌کند.",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "settheme_cleared" });
+          }
+
+          const isHex = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(arg);
+          let nextTheme: { mode: "template" | "hex"; query: string; label: string };
+          if (isHex) {
+            const normHex = normalizeHex(arg);
+            nextTheme = { mode: "hex", query: normHex, label: `کد رنگ ${normHex}` };
+          } else {
+            const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+              catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+            }));
+            const matched = findBestTemplateMatch(
+              [...catalog.templates, ...QUICK_RECOLOR_PRESETS.map((p) => p.fallback)],
+              arg
+            );
+            if (!matched) {
+              await sendMessage(
+                env.BOT_TOKEN,
+                chatId,
+                `قالبی با نام «<b>${escapeHtml(arg)}</b>» پیدا نشد.\nمثال: <code>/settheme آبسیدین</code> یا <code>/settheme #C2E755</code>`,
+                { inline_keyboard: [[btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }), btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+                fetchImpl,
+                { replyToMessageId: msg.message_id, messageThreadId: threadId }
+              );
+              return c.json({ ok: true, handled: "settheme_not_found" });
+            }
+            nextTheme = { mode: "template", query: matched.shortLabel || matched.name, label: matched.name };
+          }
+
+          await groupStore.updateSettings(
+            env,
+            chatId,
+            (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: nextTheme, updatedBy: senderId }),
+            `chore(groups): set theme ${nextTheme.label} for group ${chatId}`,
+            fetchImpl
+          );
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `🎨 <b>تم اختصاصی گروه تنظیم شد:</b> ${escapeHtml(nextTheme.label)}\n\nاز الان هر عضوی روی یک استیکر متحرک فقط <code>/c</code> ریپلای کند، خودکار به رنگ گروه درمی‌آید ✓`,
+            { inline_keyboard: [[btnGlass("⚙️ تنظیمات گروه", { callback_data: "gs:open" }), btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+            fetchImpl,
+            { replyToMessageId: msg.message_id, messageThreadId: threadId }
+          );
+          return c.json({ ok: true, handled: "settheme_updated", theme: nextTheme });
+        }
+
+        if (cmd === "addtogroup") {
+          const allowed = await isGroupAdmin(env, chatId, senderId);
+          if (!allowed) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "⛔️ فقط ادمین‌های گروه می‌توانند استیکر به پک مشترک گروه اضافه کنند.",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "addtogroup_forbidden" });
+          }
+
+          const targetMsg = extractTgsFileFromMessage(msg.reply_to_message)
+            ? msg.reply_to_message!
+            : extractTgsFileFromMessage(msg)
+              ? msg
+              : null;
+          const targetTgs = targetMsg ? extractTgsFileFromMessage(targetMsg) : null;
+          if (!targetTgs || !targetMsg) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "📦 برای افزودن به پک مشترک گروه، روی یک <b>استیکر متحرک (.tgs)</b> (مثلاً استیکری که با <code>/c</code> رنگ شده) ریپلای کن و بنویس <code>/addtogroup</code> (اختیاری: ایموجی مثل <code>/addtogroup 🔥</code>).",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "addtogroup_no_sticker" });
+          }
+
+          await sendChatAction(env.BOT_TOKEN, chatId, "upload_document", fetchImpl, threadId);
+          const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
+          if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
+          const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+          if (!upstream.ok) throw new Error(`خطای دانلود فایل (${upstream.status})`);
+          const bytes = new Uint8Array(await upstream.arrayBuffer());
+          const valid = isValidTgsGzip(bytes);
+          if (!valid.ok) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              `⚠️ این استیکر استاندارد پک تلگرام نیست: <code>${escapeHtml(valid.reason || "invalid")}</code>`,
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "addtogroup_invalid_tgs" });
+          }
+
+          const emoji = sanitizeEmoji(arg || targetMsg.sticker?.emoji || "✨");
+          const existingPack = gSettings.groupPack;
+          let updatedPack = existingPack;
+          let createdNow = false;
+
+          if (!existingPack) {
+            const packTitle = `${(msg.chat.title || "پک گروه").trim().slice(0, 46)} • TGS Studio`.slice(0, 64);
+            const setName = buildUniqueSetName(senderId, msg.chat.title || `g${Math.abs(chatId)}`, resolvedBot);
+            await createNewStickerSet(
+              env.BOT_TOKEN,
+              {
+                userId: senderId,
+                name: setName,
+                title: packTitle,
+                stickerType: "regular",
+                items: [{ bytes, fileName: targetTgs.fileName, emoji }],
+              },
+              fetchImpl
+            );
+            createdNow = true;
+            updatedPack = {
+              name: setName,
+              title: packTitle,
+              count: 1,
+              ownerUserId: senderId,
+              url: `${TME_BASE}/addstickers/${setName}`,
+              updatedAt: Date.now(),
+            };
+          } else {
+            await addStickerToSet(
+              env.BOT_TOKEN,
+              {
+                userId: existingPack.ownerUserId,
+                name: existingPack.name,
+                item: { bytes, fileName: targetTgs.fileName, emoji },
+              },
+              fetchImpl
+            );
+            updatedPack = {
+              ...existingPack,
+              count: existingPack.count + 1,
+              updatedAt: Date.now(),
+            };
+          }
+
+          await groupStore.updateSettings(
+            env,
+            chatId,
+            (cur) => ({ ...cur, title: msg.chat.title || cur.title, groupPack: updatedPack, updatedBy: senderId }),
+            `chore(groups): add sticker #${updatedPack.count} to group pack ${updatedPack.name}`,
+            fetchImpl
+          );
+
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            createdNow
+              ? `🎉 <b>پک مشترک گروه ساخته شد!</b>\n\n📦 <b>${escapeHtml(updatedPack.title)}</b>\nاستیکر #1 (${escapeHtml(emoji)}) ثبت شد ✓`
+              : `✅ استیکر جدید (${escapeHtml(emoji)}) به <b>پک مشترک گروه</b> اضافه شد!\nتعداد کل: <b>${updatedPack.count}</b> استیکر`,
+            {
+              inline_keyboard: [
+                [btnSuccess(`➕ افزودن پک گروه (${updatedPack.count})`, { url: updatedPack.url })],
+                [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+              ],
+            },
+            fetchImpl,
+            { replyToMessageId: msg.message_id, messageThreadId: threadId }
+          );
+          return c.json({
+            ok: true,
+            handled: createdNow ? "group_pack_created" : "group_pack_appended",
+            set_name: updatedPack.name,
+            count: updatedPack.count,
+          });
+        }
+
+        // ---- Respect Group Enabled & Admins-Only Guards for Member Commands ----
+        if (!gSettings.enabled) {
+          return c.json({ ok: true, ignored: "group_disabled" });
+        }
+        if (gSettings.adminsOnly) {
+          const allowed = await isGroupAdmin(env, chatId, senderId);
+          if (!allowed) {
+            return c.json({ ok: true, ignored: "group_admins_only" });
+          }
+        }
+
+        if (cmd === "grouppack" || cmd === "gpack") {
+          if (!gSettings.groupPack) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "📦 این گروه هنوز پک استیکر مشترک ندارد.\nادمین‌های گروه می‌توانند روی هر استیکر متحرک رنگ‌شده ریپلای کنند و <code>/addtogroup</code> بفرستند تا پک اختصاصی گروه ساخته شود.",
+              { inline_keyboard: [[btnGlass("✖️ بستن", { callback_data: "nav:close" })]] },
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "grouppack_empty" });
+          }
+          const packStudioUrl = buildGroupStudioUrl(resolvedBot, env, `pack_${gSettings.groupPack.name}`);
+          const card = buildGroupPackCard(gSettings.groupPack, packStudioUrl);
+          await sendMessage(env.BOT_TOKEN, chatId, card.text, card.replyMarkup, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "grouppack_shown", set_name: gSettings.groupPack.name });
+        }
 
         if (cmd === "c" || cmd === "color") {
           const targetMsg = extractTgsFileFromMessage(msg.reply_to_message)
@@ -974,7 +1407,31 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "group_c_no_sticker" });
           }
 
-          if (!arg) {
+          if (!arg && gSettings.defaultTheme) {
+            if (checkGroupUserCooldown(chatId, senderId, effectiveCdMs) > 0) {
+              return c.json({ ok: true, handled: "group_cooldown" });
+            }
+            const resTheme = await executeInstantRecolor({
+              chatId,
+              threadId,
+              replyToMessageId: targetMsg.message_id,
+              targetFileId: targetTgs.fileId,
+              targetFileName: targetTgs.fileName,
+              emoji: targetMsg.sticker?.emoji || "✨",
+              mode: gSettings.defaultTheme.mode,
+              query: gSettings.defaultTheme.query,
+              isGroup: true,
+              botUsername: resolvedBot,
+              setName: targetMsg.sticker?.set_name,
+            });
+            return c.json({
+              ok: true,
+              handled: "group_default_theme_recolor",
+              label: resTheme.ok ? resTheme.label : gSettings.defaultTheme.label,
+            });
+          }
+
+          if (!arg || arg === "?" || arg === "منو") {
             const setUrl = targetMsg.sticker?.set_name
               ? buildGroupStudioUrl(resolvedBot, env, `pack_${targetMsg.sticker.set_name}`)
               : groupStudioUrl;
@@ -989,7 +1446,7 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "group_c_picker" });
           }
 
-          if (checkGroupUserCooldown(chatId, senderId) > 0) {
+          if (checkGroupUserCooldown(chatId, senderId, effectiveCdMs) > 0) {
             return c.json({ ok: true, handled: "group_cooldown" });
           }
 
@@ -1048,7 +1505,7 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "group_r_no_sticker" });
           }
 
-          if (checkGroupUserCooldown(chatId, senderId) > 0) {
+          if (checkGroupUserCooldown(chatId, senderId, effectiveCdMs) > 0) {
             return c.json({ ok: true, handled: "group_cooldown" });
           }
 

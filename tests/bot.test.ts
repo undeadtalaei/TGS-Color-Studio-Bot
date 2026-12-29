@@ -998,3 +998,257 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
     expect(deletedMsgId).toBe(305);
   });
 });
+
+describe("Group & Supergroup Mode Phase 2 (v2.2.0) — /gsettings, /settheme & Collaborative /addtogroup Pack", () => {
+  it("allows group admins to configure /gsettings & /settheme, blocks non-admins, and auto-applies default group theme on empty /c", async () => {
+    const sampleLottie = {
+      v: "5.7.4",
+      fr: 60,
+      ip: 0,
+      op: 60,
+      w: 512,
+      h: 512,
+      layers: [{ ty: 4, nm: "DuckBody", shapes: [{ ty: "fl", c: { a: 0, k: [1, 0.8353, 0.1529, 1] } }] }],
+    };
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(sampleLottie)));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let storedGroupFile: string | null = null;
+    let stickerSent = false;
+    let lastAlertText = "";
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com") && url.includes("group-settings.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          const parsed = JSON.parse(String(init?.body || "{}")) as { content: string };
+          storedGroupFile = parsed.content;
+          return new Response(JSON.stringify({ content: { sha: "sha_g2" } }), { status: 200 });
+        }
+        if (!storedGroupFile) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+        return new Response(JSON.stringify({ sha: "sha_g1", content: storedGroupFile }), { status: 200 });
+      }
+      if (url.includes("/getChatMember")) {
+        const b = JSON.parse(String(init?.body || "{}")) as { user_id: number };
+        const status = b.user_id === 1001 ? "administrator" : "member";
+        return new Response(JSON.stringify({ ok: true, result: { status, user: { id: b.user_id, first_name: "U" } } }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/answerCallbackQuery")) {
+        const b = JSON.parse(String(init?.body || "{}")) as { text?: string };
+        lastAlertText = b.text || "";
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "stk_g", file_path: "stickers/g.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/sendSticker")) {
+        stickerSent = true;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 401 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const postWh = (payload: Record<string, unknown>) =>
+      app.request(
+        "https://api.tgsstudio.local/webhook",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+          body: JSON.stringify(payload),
+        },
+        TEST_ENV
+      );
+
+    // 1. Non-admin blocked from /gsettings callback
+    const rForb = await postWh({
+      update_id: 970,
+      callback_query: {
+        id: "cb_g1",
+        from: { id: 2002, first_name: "Member" },
+        message: { message_id: 10, chat: { id: -100555, type: "supergroup", title: "Alpha" } },
+        data: "gs:toggle_admins",
+      },
+    });
+    expect(((await rForb.json()) as { handled: string }).handled).toBe("gs_forbidden");
+    expect(lastAlertText).toContain("ادمین");
+
+    // 2. Group admin sets default Hex theme via /settheme #C2E755
+    const rTheme = await postWh({
+      update_id: 971,
+      message: {
+        message_id: 11,
+        chat: { id: -100555, type: "supergroup", title: "Alpha" },
+        from: { id: 1001, first_name: "Admin" },
+        text: "/settheme #C2E755",
+      },
+    });
+    const jTheme = (await rTheme.json()) as { handled: string; theme: { query: string } };
+    expect(jTheme.handled).toBe("settheme_updated");
+    expect(jTheme.theme.query).toBe("#C2E755");
+    expect(storedGroupFile).toBeTruthy();
+
+    // 3. Regular member replies with empty /c -> auto-recolors using group's default theme!
+    const rAuto = await postWh({
+      update_id: 972,
+      message: {
+        message_id: 12,
+        chat: { id: -100555, type: "supergroup", title: "Alpha" },
+        from: { id: 2002, first_name: "Member" },
+        text: "/c",
+        reply_to_message: {
+          message_id: 9,
+          chat: { id: -100555, type: "supergroup" },
+          sticker: {
+            file_id: "stk_g",
+            file_unique_id: "ug1",
+            type: "regular",
+            width: 512,
+            height: 512,
+            is_animated: true,
+            is_video: false,
+            emoji: "🦆",
+          },
+        },
+      },
+    });
+    const jAuto = (await rAuto.json()) as { handled: string; label: string };
+    expect(jAuto.handled).toBe("group_default_theme_recolor");
+    expect(jAuto.label).toBe("#C2E755");
+    expect(stickerSent).toBe(true);
+
+    // 4. Admin toggles adminsOnly ON -> regular member's next /r is silently ignored
+    const rAdmOnly = await postWh({
+      update_id: 973,
+      callback_query: {
+        id: "cb_g2",
+        from: { id: 1001, first_name: "Admin" },
+        message: { message_id: 10, chat: { id: -100555, type: "supergroup", title: "Alpha" } },
+        data: "gs:toggle_admins",
+      },
+    });
+    expect(((await rAdmOnly.json()) as { adminsOnly: boolean }).adminsOnly).toBe(true);
+
+    const rBlocked = await postWh({
+      update_id: 974,
+      message: {
+        message_id: 13,
+        chat: { id: -100555, type: "supergroup", title: "Alpha" },
+        from: { id: 2002, first_name: "Member" },
+        text: "/r",
+      },
+    });
+    expect(((await rBlocked.json()) as { ignored: string }).ignored).toBe("group_admins_only");
+  });
+
+  it("builds a collaborative group sticker pack via /addtogroup (create + append) and shows it via /grouppack", async () => {
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify({ v: "5.7.4", fr: 60, ip: 0, op: 60, w: 512, h: 512, layers: [] })));
+    await writer.close();
+    const tgsBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    let createCalls = 0;
+    let appendCalls = 0;
+    let storedGroupFile: string | null = null;
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com") && url.includes("group-settings.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          storedGroupFile = (JSON.parse(String(init?.body || "{}")) as { content: string }).content;
+          return new Response(JSON.stringify({ content: { sha: "sha_p2" } }), { status: 200 });
+        }
+        if (!storedGroupFile) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+        return new Response(JSON.stringify({ sha: "sha_p1", content: storedGroupFile }), { status: 200 });
+      }
+      if (url.includes("/getChatMember")) {
+        return new Response(JSON.stringify({ ok: true, result: { status: "creator", user: { id: 1001, first_name: "Owner" } } }), { status: 200 });
+      }
+      if (url.includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "stk_p", file_path: "stickers/p.tgs" } }), { status: 200 });
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(tgsBytes, { status: 200 });
+      }
+      if (url.includes("/createNewStickerSet")) {
+        createCalls++;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.includes("/addStickerToSet")) {
+        appendCalls++;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const postWh = (payload: Record<string, unknown>) =>
+      app.request(
+        "https://api.tgsstudio.local/webhook",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": TEST_ENV.WEBHOOK_SECRET! },
+          body: JSON.stringify(payload),
+        },
+        TEST_ENV
+      );
+
+    const mkAddMsg = (uid: number, arg: string) => ({
+      update_id: uid,
+      message: {
+        message_id: uid,
+        chat: { id: -100888, type: "supergroup", title: "Bushehr Squad" },
+        from: { id: 1001, first_name: "Owner" },
+        text: arg,
+        reply_to_message: {
+          message_id: 5,
+          chat: { id: -100888, type: "supergroup" },
+          sticker: {
+            file_id: "stk_p",
+            file_unique_id: "up1",
+            type: "regular",
+            width: 512,
+            height: 512,
+            is_animated: true,
+            is_video: false,
+            emoji: "🦆",
+          },
+        },
+      },
+    });
+
+    const r1 = await postWh(mkAddMsg(980, "/addtogroup 🔥"));
+    const j1 = (await r1.json()) as { handled: string; count: number; set_name: string };
+    expect(j1.handled).toBe("group_pack_created");
+    expect(j1.count).toBe(1);
+    expect(createCalls).toBe(1);
+
+    const r2 = await postWh(mkAddMsg(981, "/addtogroup ⚡"));
+    const j2 = (await r2.json()) as { handled: string; count: number };
+    expect(j2.handled).toBe("group_pack_appended");
+    expect(j2.count).toBe(2);
+    expect(appendCalls).toBe(1);
+
+    const r3 = await postWh({
+      update_id: 982,
+      message: {
+        message_id: 982,
+        chat: { id: -100888, type: "supergroup", title: "Bushehr Squad" },
+        from: { id: 3003, first_name: "Guest" },
+        text: "/grouppack",
+      },
+    });
+    const j3 = (await r3.json()) as { handled: string; set_name: string };
+    expect(j3.handled).toBe("grouppack_shown");
+    expect(j3.set_name).toBe(j1.set_name);
+  });
+});

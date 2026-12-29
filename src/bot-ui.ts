@@ -1,5 +1,7 @@
 import type {
   GlobalTemplate,
+  GroupPackRecord,
+  GroupSettings,
   TelegramBotCommand,
   TelegramInlineKeyboardButton,
   TelegramInlineKeyboardMarkup,
@@ -55,9 +57,13 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
-  { command: "c", description: "تغییر رنگ فوری استیکر (ریپلای + نام رنگ یا #HEX)" },
+  { command: "c", description: "تغییر رنگ فوری استیکر (تم گروه، نام رنگ یا #HEX)" },
   { command: "r", description: "رنگ‌آمیزی تصادفی استیکر (ریپلای روی استیکر)" },
   { command: "pack", description: "اطلاعات پک و ورود به استودیو" },
+  { command: "grouppack", description: "مشاهده و افزودن پک مشترک گروه" },
+  { command: "addtogroup", description: "افزودن استیکر به پک گروه (ادمین)" },
+  { command: "settheme", description: "تنظیم رنگ پیش‌فرض گروه (ادمین)" },
+  { command: "gsettings", description: "پنل تنظیمات ربات در گروه (ادمین)" },
   { command: "duck", description: "گالری ۵۵+ قالب آماده اردک" },
   { command: "help", description: "راهنمای سریع استفاده در گروه" },
 ];
@@ -517,10 +523,15 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
     "✨ <b>TGS Color Studio به گروه اضافه شد!</b>",
     "<i>حالت ضداسپم فعال است — فقط روی دستورات صریح پاسخ می‌دهم.</i>",
     "",
-    "<b>۳ دستور کاربردی در گروه (با Reply روی استیکر متحرک .tgs):</b>",
-    "• <code>/c آبسیدین</code> یا <code>/c کروم</code> یا <code>/c #FF2E63</code> — تغییر رنگ فوری",
+    "<b>دستورات کاربردی اعضا (با Reply روی استیکر متحرک .tgs):</b>",
+    "• <code>/c آبسیدین</code> یا <code>/c #FF2E63</code> — تغییر رنگ فوری",
     "• <code>/r</code> — تولید نسخه تصادفی هماهنگ",
-    "• <code>/pack</code> — بررسی پک و ورود به استودیو",
+    "• <code>/pack</code> و <code>/grouppack</code> — بررسی پک و پک مشترک گروه",
+    "",
+    "<b>امکانات ادمین‌های گروه:</b>",
+    "• <code>/settheme آبسیدین</code> — تعیین تم اختصاصی گروه",
+    "• <code>/addtogroup</code> — ساخت پک استیکر مشترک گروه",
+    "• <code>/gsettings</code> — پنل تنظیمات و ضداسپم",
   ].join("\n");
 
   return {
@@ -531,7 +542,10 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
           btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
           btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
         ],
-        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+        [
+          btnGlass("⚙️ تنظیمات گروه (ادمین)", { callback_data: "gs:open" }),
+          btnGlass("✖️ بستن", { callback_data: "nav:close" }),
+        ],
       ],
     },
   };
@@ -545,11 +559,16 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "🎨 <b>راهنمای استفاده از TGS Color Studio در گروه</b>",
     "",
     "روی هر <b>استیکر متحرک (.tgs)</b> ریپلای کن و یکی از این‌ها را بفرست:",
-    "• <code>/c</code> — باز کردن انتخابگر سریع رنگ",
+    "• <code>/c</code> — اعمال تم پیش‌فرض گروه (یا باز کردن انتخابگر رنگ)",
     "• <code>/c آبسیدین</code> یا <code>/c سایبرپانک</code> — اعمال یکی از ۵۵ قالب",
     "• <code>/c #FF2E63</code> — تغییر رنگ با کد Hex دلخواه",
     "• <code>/r</code> — رنگ‌آمیزی تصادفی فوری",
-    "• <code>/pack</code> — دریافت لینک رنگ‌آمیزی کل پک در استودیو",
+    "• <code>/pack</code> و <code>/grouppack</code> — پک استیکر و پک مشترک گروه",
+    "",
+    "<b>مخصوص ادمین‌های گروه:</b>",
+    "• <code>/settheme آبسیدین</code> (یا <code>/settheme off</code>) — رنگ سازمانی گروه",
+    "• <code>/addtogroup</code> — افزودن استیکر به پک مشترک گروه",
+    "• <code>/gsettings</code> — پنل تنظیمات گروه",
   ].join("\n");
 
   return {
@@ -560,7 +579,94 @@ export function buildGroupHelpScreen(studioUrl: string): {
           btnPrimary("🎨 باز کردن استودیو", { url: studioUrl }),
           btnGlass("🗂️ گالری قالب‌ها", { callback_data: "nav:ducks:all:0" }),
         ],
-        [btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+        [
+          btnGlass("⚙️ تنظیمات گروه", { callback_data: "gs:open" }),
+          btnGlass("✖️ بستن", { callback_data: "nav:close" }),
+        ],
+      ],
+    },
+  };
+}
+
+export function buildGroupSettingsScreen(
+  settings: GroupSettings,
+  studioUrl: string
+): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const themeText = settings.defaultTheme
+    ? `<b>${escapeHtml(settings.defaultTheme.label)}</b>`
+    : "تنظیم‌نشده (منوی سریع)";
+  const packText = settings.groupPack
+    ? `<b>${escapeHtml(settings.groupPack.title)}</b> (${settings.groupPack.count} استیکر)`
+    : "هنوز ساخته نشده (روی استیکر ریپلای کن: <code>/addtogroup</code>)";
+
+  const text = [
+    "⚙️ <b>تنظیمات گروه — TGS Color Studio</b>",
+    "<i>فقط ادمین‌های گروه می‌توانند این تنظیمات را تغییر دهند.</i>",
+    "",
+    `• وضعیت ربات: <b>${settings.enabled ? "روشن ✓" : "خاموش ⛔️"}</b>`,
+    `• سطح دسترسی: <b>${settings.adminsOnly ? "فقط ادمین‌ها 🛡" : "همه اعضا 👥"}</b>`,
+    `• فاصله ضداسپم (Cooldown): <b>${settings.cooldownSec} ثانیه</b>`,
+    `• تم اختصاصی گروه (<code>/c</code>): ${themeText}`,
+    `• پک مشترک گروه: ${packText}`,
+  ].join("\n");
+
+  const cdOptions = [5, 8, 15, 30];
+  const rows: TelegramInlineKeyboardButton[][] = [
+    [
+      settings.enabled
+        ? btnSuccess("✅ ربات روشن است", { callback_data: "gs:toggle_on" })
+        : btnDanger("⛔️ ربات خاموش است", { callback_data: "gs:toggle_on" }),
+      btnGlass(settings.adminsOnly ? "🛡 فقط ادمین‌ها" : "👥 همه اعضا", {
+        callback_data: "gs:toggle_admins",
+      }),
+    ],
+    cdOptions.map((sec) =>
+      btnGlass(settings.cooldownSec === sec ? `• ${sec}ث` : `${sec}ث`, {
+        callback_data: `gs:cd:${sec}`,
+      })
+    ),
+    [
+      btnGlass(settings.defaultTheme?.query === "آبسیدین" ? "• 🖤 آبسیدین" : "🖤 آبسیدین", { callback_data: "gs:theme:obsidian" }),
+      btnGlass(settings.defaultTheme?.query === "کروم" ? "• 🪞 کروم" : "🪞 کروم", { callback_data: "gs:theme:chrome" }),
+      btnGlass(settings.defaultTheme?.query === "نئون لایم" ? "• 💚 لایم" : "💚 لایم", { callback_data: "gs:theme:lime" }),
+      btnGlass("✖️ بدون تم", { callback_data: "gs:theme:clear" }),
+    ],
+  ];
+
+  if (settings.groupPack?.url) {
+    rows.push([
+      btnPrimary(`➕ پک مشترک گروه (${settings.groupPack.count})`, { url: settings.groupPack.url }),
+    ]);
+  }
+
+  rows.push([
+    btnGlass("🎨 استودیو", { url: studioUrl }),
+    btnGlass("✖️ بستن", { callback_data: "nav:close" }),
+  ]);
+
+  return { text, replyMarkup: { inline_keyboard: rows } };
+}
+
+export function buildGroupPackCard(
+  pack: GroupPackRecord,
+  studioUrl: string
+): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const text = [
+    `📦 <b>پک مشترک گروه: ${escapeHtml(pack.title)}</b>`,
+    `تعداد استیکرهای ثبت‌شده: <b>${pack.count}</b> استیکر متحرک (.tgs)`,
+    "",
+    "ادمین‌ها می‌توانند با ریپلای <code>/addtogroup</code> روی هر استیکر رنگ‌شده جدید، آن را به همین پک اضافه کنند.",
+  ].join("\n");
+
+  return {
+    text,
+    replyMarkup: {
+      inline_keyboard: [
+        [btnSuccess(`➕ افزودن پک گروه (${pack.count})`, { url: pack.url })],
+        [
+          btnPrimary("🎨 ویرایش در استودیو", { url: studioUrl }),
+          btnGlass("✖️ بستن", { callback_data: "nav:close" }),
+        ],
       ],
     },
   };

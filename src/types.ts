@@ -180,3 +180,36 @@ export interface TelegramBotCommand {
   command: string;
   description: string;
 }
+
+export interface GroupThemeConfig {
+  mode: "template" | "hex";
+  query: string;
+  label: string;
+}
+
+export interface GroupPackRecord {
+  name: string;
+  title: string;
+  count: number;
+  ownerUserId: number;
+  url: string;
+  updatedAt: number;
+}
+
+export interface GroupSettings {
+  chatId: number;
+  title?: string;
+  enabled: boolean;
+  cooldownSec: number;
+  adminsOnly: boolean;
+  defaultTheme?: GroupThemeConfig | null;
+  groupPack?: GroupPackRecord | null;
+  updatedAt: number;
+  updatedBy?: number;
+}
+
+export interface GroupSettingsStore {
+  version: number;
+  updatedAt: number;
+  groups: Record<string, GroupSettings>;
+}

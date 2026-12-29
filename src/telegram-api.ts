@@ -1,4 +1,4 @@
-import type { TelegramBotCommand, TelegramInlineKeyboardMarkup, TelegramSticker, TelegramStickerSet } from "./types.js";
+import type { TelegramBotCommand, TelegramChatMember, TelegramInlineKeyboardMarkup, TelegramSticker, TelegramStickerSet } from "./types.js";
 
 const TG_API_BASE = "https://api.telegram.org";
 const botUsernameCache = new Map<string, string>();
@@ -536,6 +536,20 @@ export async function getUserProfilePhotos(
     token,
     "getUserProfilePhotos",
     { user_id: userId, limit },
+    fetchImpl
+  );
+}
+
+export async function getChatMember(
+  botToken: string,
+  chatId: number,
+  userId: number,
+  fetchImpl: FetchLike = fetch
+): Promise<TelegramChatMember> {
+  return callTelegramApi<TelegramChatMember>(
+    botToken,
+    "getChatMember",
+    { chat_id: chatId, user_id: userId },
     fetchImpl
   );
 }

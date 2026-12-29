@@ -2,7 +2,7 @@ import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js
 import type { FetchLike } from "./telegram-api.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-4-carbon";
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 const VALID_ROLES = new Set<AnatomyRole>([
   "body",
   "stroke",
@@ -230,9 +230,15 @@ async function fetchWithTimeout(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  _timeoutMs?: number
+  timeoutMs = 25000
 ): Promise<Response> {
-  return fetchImpl(url, init);
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetchImpl(url, { ...init, signal: controller?.signal });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -326,7 +332,7 @@ export async function analyzePackWithVision(params: {
 
     const candidateModels = params.env.GEMINI_VISION_MODEL
       ? [model]
-      : Array.from(new Set([model, "gemini-4-neon", "gemini-helium"]));
+      : Array.from(new Set([model, "gemini-2.5-pro", "gemini-flash-latest"]));
 
     const payload = JSON.stringify({
       contents: [{ role: "user", parts: requestParts }],

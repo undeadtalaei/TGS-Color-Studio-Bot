@@ -117,6 +117,7 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
   return {
     BOT_TOKEN: bindings.BOT_TOKEN || procEnv.BOT_TOKEN || "",
     BOT_USERNAME: bindings.BOT_USERNAME || procEnv.BOT_USERNAME || "",
+    GROUP_STORE_KEY: bindings.GROUP_STORE_KEY || procEnv.GROUP_STORE_KEY || "",
     WEBHOOK_SECRET: bindings.WEBHOOK_SECRET || procEnv.WEBHOOK_SECRET || "",
     MINI_APP_URL: bindings.MINI_APP_URL || procEnv.MINI_APP_URL || DEFAULT_MINI_APP_URL,
     MINI_APP_DIRECT_URL: bindings.MINI_APP_DIRECT_URL || procEnv.MINI_APP_DIRECT_URL || "",
@@ -950,7 +951,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, enabled: !cur.enabled, updatedBy: fromId }),
-              `chore(groups): toggle enabled for group ${chatIdCb}`,
+              "chore(groups): update settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -967,7 +968,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, adminsOnly: !cur.adminsOnly, updatedBy: fromId }),
-              `chore(groups): toggle adminsOnly for group ${chatIdCb}`,
+              "chore(groups): update settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -985,7 +986,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, cooldownSec: sec, updatedBy: fromId }),
-              `chore(groups): set cooldown ${sec}s for group ${chatIdCb}`,
+              "chore(groups): update settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1010,7 +1011,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, defaultTheme: nextTheme, updatedBy: fromId }),
-              `chore(groups): update default theme for group ${chatIdCb}`,
+              "chore(groups): update settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1662,7 +1663,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatId,
               (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: null, updatedBy: senderId }),
-              `chore(groups): clear default theme for group ${chatId}`,
+              "chore(groups): update settings",
               fetchImpl
             );
             await sendMessage(
@@ -1707,7 +1708,7 @@ export function createApp(options: CreateAppOptions = {}) {
             env,
             chatId,
             (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: nextTheme, updatedBy: senderId }),
-            `chore(groups): set theme ${nextTheme.label} for group ${chatId}`,
+            "chore(groups): update settings",
             fetchImpl
           );
           await sendMessage(
@@ -1821,7 +1822,7 @@ export function createApp(options: CreateAppOptions = {}) {
             env,
             chatId,
             (cur) => ({ ...cur, title: msg.chat.title || cur.title, groupPack: updatedPack, updatedBy: senderId }),
-            `chore(groups): add sticker #${updatedPack.count} to group pack ${updatedPack.name}`,
+            "chore(groups): update settings",
             fetchImpl
           );
 

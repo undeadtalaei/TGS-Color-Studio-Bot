@@ -64,6 +64,38 @@ function normalizeStore(raw: unknown): GroupSettingsStore {
   };
 }
 
+// The store lives in a public repo, so it is written encrypted (AES-GCM).
+async function storeKey(env: AppEnv): Promise<CryptoKey> {
+  const secret = `group-store:${env.GROUP_STORE_KEY || env.BOT_TOKEN}`;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+  return crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+const bytesToB64 = (b: Uint8Array) => btoa(Array.from(b, (x) => String.fromCharCode(x)).join(""));
+const b64ToBytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+export async function sealStore(env: AppEnv, store: GroupSettingsStore): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    await storeKey(env),
+    new TextEncoder().encode(JSON.stringify(store))
+  );
+  return JSON.stringify({ version: 2, iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(data)) }) + "\n";
+}
+
+/** Reads the encrypted format, and the legacy plain format so existing settings carry over. */
+export async function openStore(env: AppEnv, raw: unknown): Promise<unknown> {
+  const box = raw as { version?: number; iv?: string; data?: string } | null;
+  if (!box || box.version !== 2 || !box.iv || !box.data) return raw;
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: b64ToBytes(box.iv) },
+    await storeKey(env),
+    b64ToBytes(box.data)
+  );
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
 export class GroupSettingsManager {
   private cache: GroupSettingsStore | null = null;
   private cacheLoadedAt = 0;
@@ -102,7 +134,7 @@ export class GroupSettingsManager {
         if (res.ok) {
           const data = (await res.json().catch(() => null)) as { content?: string; sha?: string } | null;
           if (data && typeof data.content === "string") {
-            const parsed = JSON.parse(fromBase64Utf8(data.content));
+            const parsed = await openStore(env, JSON.parse(fromBase64Utf8(data.content)));
             const normalized = normalizeStore(parsed);
             this.cache = normalized;
             this.cacheLoadedAt = now;
@@ -114,7 +146,7 @@ export class GroupSettingsManager {
         const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${GROUP_STORE_PATH}?t=${Math.floor(now / 15000)}`;
         const res = await fetchImpl(rawUrl, { method: "GET" });
         if (res.ok) {
-          const parsed = await res.json().catch(() => null);
+          const parsed = await openStore(env, await res.json().catch(() => null));
           if (parsed && typeof parsed === "object" && "groups" in parsed) {
             const normalized = normalizeStore(parsed);
             this.cache = normalized;
@@ -181,7 +213,7 @@ export class GroupSettingsManager {
       const url = `${GH_API_BASE}/repos/${repo}/contents/${GROUP_STORE_PATH}`;
       const body: Record<string, unknown> = {
         message: commitMessage,
-        content: toBase64Utf8(JSON.stringify(nextStore, null, 2) + "\n"),
+        content: toBase64Utf8(await sealStore(env, nextStore)),
         branch,
       };
       if (sha) body.sha = sha;

@@ -1894,3 +1894,58 @@ describe("Vision Auto-Anatomy Engine (v2.5.0) — Gemini Vision + Isolated Color
     expect(savedTpls).toBe(true);
   });
 });
+
+describe("3-Tone Accent Shading & UtyaDuck Corruption Guard (v2.6.0)", () => {
+  it("preserves stem fill, highlight, and outline as 3 distinct tones in generateSpecializedTemplatesForPack", async () => {
+    const { generateSpecializedTemplatesForPack } = await import("../src/tgs-analyzer.js");
+    const hotCherry = {
+      id: "pack_hotcherry",
+      setName: "HotCherry",
+      title: "گیلاس بازیگوش",
+      icon: "🍒",
+      sampleCount: 6,
+      preserveProps: true,
+      accentLabel: "ساقه گیلاس",
+      fingerprint: ["#4D0F0A", "#F4226E", "#1DD6D6", "#FF5794"],
+      parts: [
+        { hex: "#F4226E", role: "body" as const, coverage: 1, fillCount: 35, strokeCount: 9, label: "بدنه" },
+        { hex: "#4D0F0A", role: "stroke" as const, coverage: 1, fillCount: 58, strokeCount: 84, label: "دورخط" },
+        { hex: "#C21C50", role: "shadow" as const, coverage: 1, fillCount: 18, strokeCount: 0, label: "سایه" },
+        { hex: "#FF5794", role: "highlight" as const, coverage: 1, fillCount: 12, strokeCount: 0, label: "هایلایت" },
+        { hex: "#1DD6D6", role: "accent" as const, coverage: 1, fillCount: 15, strokeCount: 4, label: "ساقه" },
+        { hex: "#43FFFA", role: "accent" as const, coverage: 1, fillCount: 11, strokeCount: 1, label: "هایلایت ساقه" },
+        { hex: "#00726F", role: "accent" as const, coverage: 1, fillCount: 0, strokeCount: 17, label: "دورخط ساقه" },
+        { hex: "#FFFFFF", role: "protected" as const, coverage: 1, fillCount: 6, strokeCount: 24, label: "چشم" },
+      ],
+      updatedAt: Date.now(),
+    };
+
+    const tpls = generateSpecializedTemplatesForPack(hotCherry, "@UndeadTalaei");
+    const gold = tpls.find((t) => t.id.includes("obsidian_gold"))!;
+    const fillMap = gold.mappings.find((m) => m.source === "#1DD6D6")!;
+    const hiMap = gold.mappings.find((m) => m.source === "#43FFFA")!;
+    const strMap = gold.mappings.find((m) => m.source === "#00726F")!;
+
+    expect(fillMap.target).toBe("#F5C443");
+    expect(hiMap.target).toBe("#FFF6C4");
+    expect(strMap.target).toBe("#9A6B11");
+  });
+
+  it("blocks non-Duck colors from accidentally overwriting the built-in UtyaDuck pack profile", async () => {
+    const { PackProfileManager } = await import("../src/pack-store.js");
+    const mgr = new PackProfileManager();
+    await expect(
+      mgr.upsertProfile(TEST_ENV, {
+        id: "pack_utyaduck",
+        setName: "UtyaDuck",
+        title: "آلبالو",
+        icon: "🍒",
+        sampleCount: 1,
+        preserveProps: true,
+        fingerprint: ["#F4226E", "#4D0F0A"],
+        parts: [{ hex: "#F4226E", role: "body", coverage: 1, fillCount: 5, strokeCount: 0 }],
+        updatedAt: Date.now(),
+      })
+    ).rejects.toThrow(/UtyaDuck/);
+  });
+});

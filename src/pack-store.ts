@@ -232,6 +232,14 @@ export class PackProfileManager {
     profile: PackProfile,
     fetchImpl: FetchLike = fetch
   ): Promise<{ profile: PackProfile; persisted: boolean; catalog: PackProfilesCatalog }> {
+    if (profile.setName.trim().toLowerCase() === "utyaduck") {
+      const hasDuckYellow = (profile.parts || []).some(
+        (p) => hexDistSq(p.hex, "#FFD527") <= 1600 || hexDistSq(p.hex, "#FA9016") <= 1600
+      );
+      if (!hasDuckYellow) {
+        throw new Error("محافظت سیستم: رنگ‌های این استیکر متعلق به اردک زرد (UtyaDuck) نیست؛ لطفاً با شناسه واقعی پک ذخیره کن.");
+      }
+    }
     const { catalog, sha } = await this.readCatalog(env, fetchImpl, true);
     const keyLow = profile.setName.trim().toLowerCase();
     const idx = catalog.profiles.findIndex(

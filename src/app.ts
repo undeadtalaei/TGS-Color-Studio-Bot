@@ -159,7 +159,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.17.0");
+  url.searchParams.set("v", "4.18.0");
   return url.toString();
 }
 
@@ -306,7 +306,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "2.5.1",
+      version: "2.6.0",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -408,7 +408,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
     const miniAppBase = env.MINI_APP_URL || DEFAULT_MINI_APP_URL;
 
-    const botVersion = "2.5.1";
+    const botVersion = "2.6.0";
 
     const sendOrEdit = async (
       chatIdTarget: number,
@@ -868,13 +868,14 @@ export function createApp(options: CreateAppOptions = {}) {
           const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
             catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
           }));
+          const tplPackName = resolveTemplatePack(tpl) || "UtyaDuck";
           const effectiveDuckUrl = isGroupCb
             ? buildGroupStudioUrl(
                 await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || ""),
                 env,
-                "pack_UtyaDuck"
+                `pack_${tplPackName}`
               )
-            : duckUrl;
+            : buildMiniAppLink(miniAppBase, apiOrigin, tplPackName);
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
           const screen = buildDuckGalleryScreen({
             allTemplates: catalog.templates,

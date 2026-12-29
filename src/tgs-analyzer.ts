@@ -887,6 +887,8 @@ interface RoleTargetPalette {
   shadow: string;
   highlight: string;
   accent?: string;
+  accentStroke?: string;
+  accentHighlight?: string;
 }
 
 /** Extracts a cohesive, contrast-safe anatomical color ramp from any GlobalTemplate. */
@@ -964,7 +966,27 @@ function deriveTargetRolesFromTemplate(template: GlobalTemplate): RoleTargetPale
         Math.round(bRgb.b * 0.62 + sRgb.b * 0.38)
       );
 
-  return { body, stroke, shadow, highlight, accent };
+  let accentStroke: string | undefined;
+  let accentHighlight: string | undefined;
+  if (accent) {
+    accentStroke =
+      pc?.beakStroke && isValidHex(pc.beakStroke) && normalizeHex(pc.beakStroke) !== UTYA_SOURCE.beakStroke
+        ? normalizeHex(pc.beakStroke)
+        : (() => {
+            const ar = hexToRgb(accent);
+            const ah = rgbToHsl(ar.r, ar.g, ar.b);
+            return hslToHex(ah.h, Math.min(100, ah.s + 6), Math.max(12, ah.l - 24));
+          })();
+    accentHighlight =
+      pc?.beakHighlight && isValidHex(pc.beakHighlight) && normalizeHex(pc.beakHighlight) !== UTYA_SOURCE.beakHighlight
+        ? normalizeHex(pc.beakHighlight)
+        : (() => {
+            const ar = hexToRgb(accent);
+            const ah = rgbToHsl(ar.r, ar.g, ar.b);
+            return hslToHex(ah.h, Math.max(12, ah.s - 8), Math.min(95, ah.l + 22));
+          })();
+  }
+  return { body, stroke, shadow, highlight, accent, accentStroke, accentHighlight };
 }
 
 /**
@@ -988,6 +1010,9 @@ export function recolorLottieWithProfile(
     }));
 
   const bodyPart = partsWithRgb.find((p) => p.role === "body");
+  const accentParts = partsWithRgb.filter((p) => p.role === "accent");
+  const primaryAccent =
+    accentParts.slice().sort((a, b) => (b.fillCount - b.strokeCount) - (a.fillCount - a.strokeCount))[0] || null;
   const targetBodyHsl = (() => {
     const r = hexToRgb(targets.body);
     return rgbToHsl(r.r, r.g, r.b);
@@ -1010,7 +1035,16 @@ export function recolorLottieWithProfile(
     }
     if (bestPart.role === "protected") return null;
     if (bestPart.role === "accent") {
-      return targets.accent || null;
+      if (!targets.accent) return null;
+      if (accentParts.length >= 2 && primaryAccent) {
+        const isAccStroke =
+          (bestPart.strokeCount > bestPart.fillCount && bestPart.hsl.l < primaryAccent.hsl.l) ||
+          bestPart.hsl.l <= primaryAccent.hsl.l - 16;
+        const isAccHi = bestPart.hsl.l >= primaryAccent.hsl.l + 12 && bestPart.fillCount >= bestPart.strokeCount;
+        if (isAccStroke && targets.accentStroke) return targets.accentStroke;
+        if (isAccHi && targets.accentHighlight) return targets.accentHighlight;
+      }
+      return targets.accent;
     }
 
     const baseTarget =
@@ -1412,7 +1446,13 @@ export function generateSpecializedTemplatesForPack(
   const primaryBodyHsl = primaryBody
     ? rgbToHsl(hexToRgb(primaryBody.hex).r, hexToRgb(primaryBody.hex).g, hexToRgb(primaryBody.hex).b)
     : null;
-  const hasAccentPart = profile.parts.some((p) => p.role === "accent");
+  const accentParts = profile.parts.filter((p) => p.role === "accent");
+  const hasAccentPart = accentParts.length > 0;
+  const primaryAccent =
+    accentParts.slice().sort((a, b) => (b.fillCount - b.strokeCount) - (a.fillCount - a.strokeCount))[0] || null;
+  const primaryAccentHsl = primaryAccent
+    ? rgbToHsl(hexToRgb(primaryAccent.hex).r, hexToRgb(primaryAccent.hex).g, hexToRgb(primaryAccent.hex).b)
+    : null;
   const now = Date.now();
 
   return PACK_SPECIALIZED_RECIPES.map((rec, idx) => {
@@ -1449,8 +1489,27 @@ export function generateSpecializedTemplatesForPack(
       } else if (part.role === "highlight") {
         target = rec.highlight;
       } else if (part.role === "accent") {
-        target = rec.accent;
-        label = `${accentLabel} ← ${rec.accentNote}`;
+        if (accentParts.length >= 2 && primaryAccent && primaryAccentHsl && part.hex !== primaryAccent.hex) {
+          const aRgb = hexToRgb(part.hex);
+          const aHsl = rgbToHsl(aRgb.r, aRgb.g, aRgb.b);
+          const isAccStroke =
+            (part.strokeCount > part.fillCount && aHsl.l < primaryAccentHsl.l) ||
+            aHsl.l <= primaryAccentHsl.l - 16;
+          const isAccHi = aHsl.l >= primaryAccentHsl.l + 12 && part.fillCount >= part.strokeCount;
+          if (isAccStroke) {
+            target = rec.accentStroke;
+            label = `دورخط ${accentLabel} ← ${rec.accentNote}`;
+          } else if (isAccHi) {
+            target = rec.accentHighlight;
+            label = `هایلایت ${accentLabel} ← ${rec.accentNote}`;
+          } else {
+            target = rec.accent;
+            label = `${accentLabel} ← ${rec.accentNote}`;
+          }
+        } else {
+          target = rec.accent;
+          label = `${accentLabel} ← ${rec.accentNote}`;
+        }
       }
 
       mappings.push({

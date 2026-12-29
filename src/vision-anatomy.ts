@@ -12,6 +12,10 @@ const VALID_ROLES = new Set<AnatomyRole>([
   "protected",
 ]);
 
+const VISION_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const VISION_CACHE_MAX = 64;
+const VISION_REQUEST_TIMEOUT_MS = 14000;
+
 export interface VisionImageInput {
   mimeType: string;
   base64: string;
@@ -23,6 +27,8 @@ export interface VisionAnatomyResult {
   reason?: "missing_key" | "no_images" | "api_error" | "parse_error";
   error?: string;
   model?: string;
+  cached?: boolean;
+  latencyMs?: number;
 }
 
 interface RawGeminiAnatomyJson {
@@ -36,6 +42,19 @@ interface RawGeminiAnatomyJson {
     labelFa?: string;
   }>;
 }
+
+interface CachedVisionEntry {
+  expiresAt: number;
+  model: string;
+  characterNameFa?: string;
+  icon?: string;
+  accentLabelFa?: string;
+  summaryFa?: string;
+  partsMap: Record<string, { role: AnatomyRole; labelFa?: string }>;
+}
+
+const visionCache = new Map<string, CachedVisionEntry>();
+const visionInflight = new Map<string, Promise<VisionAnatomyResult>>();
 
 export function bytesToBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -55,6 +74,76 @@ export function guessImageMimeType(filePath?: string, headerMime?: string | null
   if (low.endsWith(".png")) return "image/png";
   if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
   return "image/webp";
+}
+
+function fastHash(str: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${str.length}`;
+}
+
+function buildCacheKey(model: string, setName: string, images: VisionImageInput[], parts: PackColorPart[]): string {
+  const imgSig = images
+    .map((img) => `${img.mimeType}:${fastHash(img.base64.slice(0, 1024) + img.base64.slice(-1024))}`)
+    .join("|");
+  const hexSig = parts.slice(0, 12).map((p) => `${normalizeHex(p.hex)}:${p.fillCount}:${p.strokeCount}`).join(",");
+  return `${model}::${setName.toLowerCase()}::${hexSig}::${imgSig}`;
+}
+
+function readCache(key: string): CachedVisionEntry | null {
+  const entry = visionCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    visionCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  visionCache.delete(key);
+  visionCache.set(key, entry);
+  return entry;
+}
+
+function writeCache(key: string, entry: CachedVisionEntry): void {
+  if (visionCache.size >= VISION_CACHE_MAX) {
+    const oldestKey = visionCache.keys().next().value;
+    if (oldestKey) visionCache.delete(oldestKey);
+  }
+  visionCache.set(key, entry);
+}
+
+function applyCachedToProfile(profile: PackProfile, cached: CachedVisionEntry): PackProfile {
+  const updatedParts: PackColorPart[] = profile.parts.map((part) => {
+    const hit = cached.partsMap[normalizeHex(part.hex)];
+    if (!hit) return part;
+    return {
+      ...part,
+      role: hit.role,
+      label: hit.labelFa || part.label,
+    };
+  });
+  const fingerprint = updatedParts
+    .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
+    .slice(0, 4)
+    .map((p) => p.hex);
+
+  return {
+    ...profile,
+    title: cached.characterNameFa || profile.title,
+    icon: cached.icon || profile.icon,
+    accentLabel: cached.accentLabelFa || profile.accentLabel,
+    parts: updatedParts,
+    fingerprint: fingerprint.length >= 2 ? fingerprint : profile.fingerprint,
+    visionAnalyzed: true,
+    visionSummary: cached.summaryFa || profile.visionSummary,
+    updatedAt: Date.now(),
+  };
 }
 
 function buildVisionPrompt(profile: PackProfile, isIsolatedColorMap: boolean): string {
@@ -110,9 +199,58 @@ function extractJsonText(raw: string): string {
   return trimmed;
 }
 
+function sanitizeJsonText(raw: string): string {
+  return extractJsonText(raw)
+    .replace(/,\s*([}\]])/g, "$1")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+}
+
+function parseVisionJson(raw: string): RawGeminiAnatomyJson | null {
+  const candidate = sanitizeJsonText(raw);
+  try {
+    const parsed = JSON.parse(candidate) as RawGeminiAnatomyJson;
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch {
+    // Fallback: try repairing truncated JSON array/object
+    const lastBrace = candidate.lastIndexOf("}");
+    if (lastBrace > 0) {
+      try {
+        const sliced = candidate.slice(0, lastBrace + 1) + (candidate.includes('"parts"') && !candidate.trim().endsWith("}") ? "]}" : "");
+        const parsed = JSON.parse(sliced.replace(/,\s*([}\]])/g, "$1")) as RawGeminiAnatomyJson;
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchWithTimeout(
+  fetchImpl: FetchLike,
+  url: string,
+  init: RequestInit,
+  timeoutMs = VISION_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetchImpl(url, { ...init, signal: controller?.signal });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Uses Gemini Vision (default: gemini-2.5-flash) to visually inspect sticker renders
- * and assign accurate anatomical roles + Persian labels to every extracted HEX color.
+ * Optimized Gemini Vision Auto-Anatomy Engine:
+ * - Deduplicates inflight requests per pack/image signature
+ * - Caches successful Vision anatomy results (12h TTL, LRU)
+ * - Uses per-request AbortController timeout + jittered backoff on 429/503
+ * - Resilient JSON parser with trailing-comma & truncation repair
  */
 export async function analyzePackWithVision(params: {
   env: AppEnv;
@@ -121,6 +259,7 @@ export async function analyzePackWithVision(params: {
   isIsolatedColorMap?: boolean;
   fetchImpl?: FetchLike;
 }): Promise<VisionAnatomyResult> {
+  const startedAt = Date.now();
   const apiKey = (params.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
     return {
@@ -128,159 +267,174 @@ export async function analyzePackWithVision(params: {
       profile: params.profile,
       reason: "missing_key",
       error: "GEMINI_API_KEY در تنظیمات Vercel ثبت نشده است",
+      latencyMs: Date.now() - startedAt,
     };
   }
-  const validImages = (params.images || []).filter((img) => img && img.base64 && img.base64.length > 20).slice(0, 3);
+
+  const validImages = (params.images || [])
+    .filter((img) => img && img.base64 && img.base64.length > 20)
+    .slice(0, 3);
   if (validImages.length === 0) {
     return {
       ok: false,
       profile: params.profile,
       reason: "no_images",
       error: "تصویر پیش‌نمایش برای تحلیل بینایی در دسترس نبود",
+      latencyMs: Date.now() - startedAt,
     };
   }
 
   const model = (params.env.GEMINI_VISION_MODEL || DEFAULT_GEMINI_MODEL).trim();
-  const fetchImpl = params.fetchImpl || fetch;
-  const promptText = buildVisionPrompt(params.profile, Boolean(params.isIsolatedColorMap));
-  const requestParts: Array<Record<string, unknown>> = [
-    ...validImages.map((img) => ({
-      inline_data: {
-        mime_type: img.mimeType || "image/webp",
-        data: img.base64,
-      },
-    })),
-    { text: promptText },
-  ];
+  const cacheKey = buildCacheKey(model, params.profile.setName, validImages, params.profile.parts);
 
-  const candidateModels = params.env.GEMINI_VISION_MODEL
-    ? [model]
-    : Array.from(new Set([model, "gemini-4-neon", "gemini-helium"]));
+  const cached = readCache(cacheKey);
+  if (cached) {
+    return {
+      ok: true,
+      profile: applyCachedToProfile(params.profile, cached),
+      model: cached.model,
+      cached: true,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
 
-  const callModelOnce = async (targetModel: string): Promise<Response> => {
-    const ep = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const existingInflight = visionInflight.get(cacheKey);
+  if (existingInflight) {
+    const shared = await existingInflight;
+    return {
+      ...shared,
+      profile: shared.ok ? applyCachedToProfile(params.profile, readCache(cacheKey) || {
+        expiresAt: 0,
+        model: shared.model || model,
+        characterNameFa: shared.profile.title,
+        icon: shared.profile.icon,
+        accentLabelFa: shared.profile.accentLabel,
+        summaryFa: shared.profile.visionSummary,
+        partsMap: Object.fromEntries(shared.profile.parts.map((p) => [normalizeHex(p.hex), { role: p.role, labelFa: p.label }])),
+      }) : params.profile,
+      cached: shared.ok ? true : false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const runPromise = (async (): Promise<VisionAnatomyResult> => {
+    const fetchImpl = params.fetchImpl || fetch;
+    const promptText = buildVisionPrompt(params.profile, Boolean(params.isIsolatedColorMap));
+    const requestParts: Array<Record<string, unknown>> = [
+      ...validImages.map((img) => ({
+        inline_data: {
+          mime_type: img.mimeType || "image/webp",
+          data: img.base64,
+        },
+      })),
+      { text: promptText },
+    ];
+
+    const candidateModels = params.env.GEMINI_VISION_MODEL
+      ? [model]
+      : Array.from(new Set([model, "gemini-4-neon", "gemini-helium"]));
+
     const payload = JSON.stringify({
       contents: [{ role: "user", parts: requestParts }],
       generationConfig: {
-        temperature: 0.15,
+        temperature: 0.12,
         responseMimeType: "application/json",
       },
     });
-    let resp = await fetchImpl(ep, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: payload,
-    });
-    if (resp.status === 503 || resp.status === 429) {
-      await new Promise((r) => setTimeout(r, 900));
-      resp = await fetchImpl(ep, {
+
+    const callModelWithRetry = async (targetModel: string): Promise<Response> => {
+      const ep = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const reqInit: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: payload,
-      });
-    }
-    return resp;
-  };
+      };
+      let resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
+      if (resp.status === 503 || resp.status === 429) {
+        const jitter = 450 + Math.floor(Math.random() * 550);
+        await sleepMs(jitter);
+        resp = await fetchWithTimeout(fetchImpl, ep, reqInit);
+      }
+      return resp;
+    };
 
-  try {
-    let res: Response | null = null;
     let usedModel = model;
-    for (const m of candidateModels) {
+    let lastError = "No response from Gemini";
+    let lastReason: "api_error" | "parse_error" = "api_error";
+
+    for (let i = 0; i < candidateModels.length; i++) {
+      const m = candidateModels[i];
       usedModel = m;
-      const attempt = await callModelOnce(m);
-      res = attempt;
-      if (attempt.ok) break;
-      if (attempt.status !== 404 && attempt.status !== 503 && attempt.status !== 429) break;
+      try {
+        const res = await callModelWithRetry(m);
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => "");
+          lastError = `Gemini Vision HTTP ${res.status}: ${errBody.slice(0, 140)}`;
+          lastReason = "api_error";
+          if (res.status !== 404 && res.status !== 503 && res.status !== 429) break;
+          continue;
+        }
+
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+        const parsed = parseVisionJson(rawText);
+        if (!parsed) {
+          lastError = "پاسخ بینایی ساختار JSON معتبر نداشت";
+          lastReason = "parse_error";
+          continue;
+        }
+
+        const partsMap: Record<string, { role: AnatomyRole; labelFa?: string }> = {};
+        for (const item of Array.isArray(parsed.parts) ? parsed.parts : []) {
+          if (!item?.hex || !item?.role) continue;
+          const roleClean = String(item.role).trim().toLowerCase() as AnatomyRole;
+          if (!VALID_ROLES.has(roleClean)) continue;
+          partsMap[normalizeHex(item.hex)] = {
+            role: roleClean,
+            labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
+          };
+        }
+
+        const entry: CachedVisionEntry = {
+          expiresAt: Date.now() + VISION_CACHE_TTL_MS,
+          model: usedModel,
+          characterNameFa: typeof parsed.characterNameFa === "string" && parsed.characterNameFa.trim() ? parsed.characterNameFa.trim().slice(0, 40) : undefined,
+          icon: typeof parsed.icon === "string" && parsed.icon.trim() ? parsed.icon.trim().slice(0, 4) : undefined,
+          accentLabelFa: typeof parsed.accentLabelFa === "string" && parsed.accentLabelFa.trim() ? parsed.accentLabelFa.trim().slice(0, 28) : undefined,
+          summaryFa: typeof parsed.summaryFa === "string" && parsed.summaryFa.trim() ? parsed.summaryFa.trim().slice(0, 220) : undefined,
+          partsMap,
+        };
+        writeCache(cacheKey, entry);
+
+        return {
+          ok: true,
+          profile: applyCachedToProfile(params.profile, entry),
+          model: usedModel,
+          cached: false,
+          latencyMs: Date.now() - startedAt,
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Vision request failed";
+        lastReason = "api_error";
+      }
     }
-    if (!res) {
-      return { ok: false, profile: params.profile, reason: "api_error", error: "No response from Gemini", model: usedModel };
-    }
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      return {
-        ok: false,
-        profile: params.profile,
-        reason: "api_error",
-        error: `Gemini Vision HTTP ${res.status}: ${errBody.slice(0, 140)}`,
-        model,
-      };
-    }
-
-    const payload = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = payload?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-    const parsed = JSON.parse(extractJsonText(rawText)) as RawGeminiAnatomyJson;
-
-    if (!parsed || typeof parsed !== "object") {
-      return {
-        ok: false,
-        profile: params.profile,
-        reason: "parse_error",
-        error: "پاسخ بینایی ساختار JSON معتبر نداشت",
-        model,
-      };
-    }
-
-    const byHex = new Map<string, { role: AnatomyRole; labelFa?: string }>();
-    for (const item of Array.isArray(parsed.parts) ? parsed.parts : []) {
-      if (!item?.hex || !item?.role) continue;
-      const roleClean = String(item.role).trim().toLowerCase() as AnatomyRole;
-      if (!VALID_ROLES.has(roleClean)) continue;
-      byHex.set(normalizeHex(item.hex), {
-        role: roleClean,
-        labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
-      });
-    }
-
-    const updatedParts: PackColorPart[] = params.profile.parts.map((part) => {
-      const hit = byHex.get(normalizeHex(part.hex));
-      if (!hit) return part;
-      return {
-        ...part,
-        role: hit.role,
-        label: hit.labelFa || part.label,
-      };
-    });
-
-    const fingerprint = updatedParts
-      .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
-      .slice(0, 4)
-      .map((p) => p.hex);
-
-    const updatedProfile: PackProfile = {
-      ...params.profile,
-      title:
-        typeof parsed.characterNameFa === "string" && parsed.characterNameFa.trim()
-          ? parsed.characterNameFa.trim().slice(0, 40)
-          : params.profile.title,
-      icon:
-        typeof parsed.icon === "string" && parsed.icon.trim()
-          ? parsed.icon.trim().slice(0, 4)
-          : params.profile.icon,
-      accentLabel:
-        typeof parsed.accentLabelFa === "string" && parsed.accentLabelFa.trim()
-          ? parsed.accentLabelFa.trim().slice(0, 28)
-          : params.profile.accentLabel,
-      parts: updatedParts,
-      fingerprint: fingerprint.length >= 2 ? fingerprint : params.profile.fingerprint,
-      visionAnalyzed: true,
-      visionSummary:
-        typeof parsed.summaryFa === "string" && parsed.summaryFa.trim()
-          ? parsed.summaryFa.trim().slice(0, 220)
-          : undefined,
-      updatedAt: Date.now(),
-    };
-
-    return { ok: true, profile: updatedProfile, model: usedModel };
-  } catch (err) {
     return {
       ok: false,
       profile: params.profile,
-      reason: "api_error",
-      error: err instanceof Error ? err.message : "Vision request failed",
-      model,
+      reason: lastReason,
+      error: lastError,
+      model: usedModel,
+      latencyMs: Date.now() - startedAt,
     };
+  })();
+
+  visionInflight.set(cacheKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    visionInflight.delete(cacheKey);
   }
 }

@@ -103,7 +103,7 @@ function buildMiniAppLink(
     if (opts.fileName) url.searchParams.set("name", opts.fileName.slice(0, 64));
   }
   if (apiOrigin) url.searchParams.set("api", apiOrigin);
-  url.searchParams.set("v", "4.13.0");
+  url.searchParams.set("v", "4.13.1");
   return url.toString();
 }
 
@@ -169,7 +169,7 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({
       ok: true,
       service: "tgs-color-studio-bot",
-      version: "1.4.1",
+      version: "1.4.2",
       mini_app_url: env.MINI_APP_URL,
       configured: Boolean(env.BOT_TOKEN),
     });
@@ -1074,7 +1074,7 @@ export function createApp(options: CreateAppOptions = {}) {
       previewColors: body.previewType === "utya_duck" && body.previewColors ? body.previewColors : undefined,
       mappings,
       palette,
-      adjustments: body.adjustments || { hue: 0, sat: 0, light: 0, contrast: 0 },
+      adjustments: body.adjustments ? { hue: Number(body.adjustments.hue ?? 0) || 0, saturation: Number(body.adjustments.saturation ?? body.adjustments.sat ?? 0) || 0, lightness: Number(body.adjustments.lightness ?? body.adjustments.light ?? 0) || 0, contrast: Number(body.adjustments.contrast ?? 0) || 0, grayscale: Boolean(body.adjustments.grayscale), invert: Boolean(body.adjustments.invert) } : { hue: 0, saturation: 0, lightness: 0, contrast: 0, grayscale: false, invert: false },
       isGlobal: true,
       createdAt: Date.now(),
       updatedAt: Date.now(),

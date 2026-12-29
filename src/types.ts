@@ -130,7 +130,7 @@ export interface GlobalTemplate {
   previewColors?: DuckPreviewColors;
   mappings: GlobalTemplateMapping[];
   palette: string[];
-  adjustments?: { hue: number; sat: number; light: number; contrast: number };
+  adjustments?: { hue: number; saturation: number; lightness: number; contrast: number; grayscale?: boolean; invert?: boolean; sat?: number; light?: number };
   isGlobal: true;
   createdAt: number;
   updatedAt?: number;

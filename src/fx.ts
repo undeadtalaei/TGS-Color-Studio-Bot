@@ -112,6 +112,18 @@ export function makeRainbowLottie(
   const firstValue = (k: unknown[]): number[] =>
     typeof k[0] === "object" ? (k[0] as { s?: number[] }).s || [] : (k as number[]);
 
+  // Outlines stay visibly darker than the body, even when their original lightness is about the same.
+  const lightness = (c: number[]) => (Math.max(...c.slice(0, 3)) + Math.min(...c.slice(0, 3))) / 2;
+  const bodyLightness = body
+    ? lightness([1, 3, 5].map((i) => parseInt(body.hex.slice(i, i + 2), 16) / 255))
+    : 0.55;
+  const paint = (rgb: number[], t: number, isStroke: boolean): number[] => {
+    const part = parts.find((p) => dist(p.hex, toHex(rgb)) <= 12);
+    const outline = part?.role === "stroke" || /خط دور|دورخط/.test(part?.label || "") || (isStroke && part?.role !== "body");
+    const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;
+    return spin(rgb, t).map((v) => Math.round(v * factor * 1000) / 1000);
+  };
+
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit);
     if (!node || typeof node !== "object") return;
@@ -129,7 +141,7 @@ export function makeRainbowLottie(
       if (samples.some((v) => v && !keeps(unit(v)))) {
         const frames = cycle(solid, (v, t) => {
           const rgb = unit(v);
-          return keeps(rgb) ? rgb : [...spin(rgb, t), rgb[3] ?? 1];
+          return keeps(rgb) ? rgb : [...paint(rgb, t, shape.ty === "st"), rgb[3] ?? 1];
         });
         shape.c = { a: 1, k: frames };
         mutations++;
@@ -147,7 +159,7 @@ export function makeRainbowLottie(
           const next = [...v];
           colorsOf(v).forEach((c, i) => {
             const rgb = unit(c);
-            next.splice(i * 4 + 1, 3, ...(keeps(rgb) ? rgb : spin(rgb, t)));
+            next.splice(i * 4 + 1, 3, ...(keeps(rgb) ? rgb : paint(rgb, t, shape.ty === "gs")));
           });
           return next;
         });

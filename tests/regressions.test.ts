@@ -192,3 +192,18 @@ describe("rainbow sync", () => {
     }
   });
 });
+
+describe("rainbow outline", () => {
+  it("keeps the outline darker than the body in the same hue", () => {
+    const paint = (ty: string, k: number[]) => ({ ty, c: { a: 0, k } });
+    const out = makeRainbowLottie({
+      ip: 0,
+      op: 180,
+      layers: [{ shapes: [paint("fl", [1, 0.69, 0.09, 1]), paint("st", [1, 0.07, 0, 1])] }],
+    }).lottie as any;
+    const [fill, stroke] = out.layers[0].shapes;
+    for (const i of [0, 4, 8]) {
+      expect(Math.max(...stroke.c.k[i].s.slice(0, 3))).toBeLessThan(Math.max(...fill.c.k[i].s.slice(0, 3)) * 0.85);
+    }
+  });
+});

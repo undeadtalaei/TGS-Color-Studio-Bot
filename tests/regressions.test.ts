@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
+import { GroupSettingsManager } from "../src/group-store.js";
 
 const env = { BOT_TOKEN: "t" } as never;
 const offline = (async () => new Response("", { status: 500 })) as typeof fetch;
@@ -28,5 +29,24 @@ describe("regressions", () => {
     expect(res.ok).toBe(true);
     expect(asked).toHaveLength(2);
     expect(asked[1]).not.toBe(asked[0]);
+  });
+});
+
+describe("group data privacy", () => {
+  it("encrypts group data and never writes it in clear text", async () => {
+    let content = Buffer.from(JSON.stringify({ groups: { "-100": { chatId: -100, title: "Secret Group", cooldownSec: 0 } } })).toString("base64");
+    const github = (async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") content = JSON.parse(String(init.body)).content;
+      return Response.json({ content, sha: "abc" });
+    }) as unknown as typeof fetch;
+    const ghEnv = { BOT_TOKEN: "123:secret", GITHUB_TOKEN: "g" } as never;
+
+    await new GroupSettingsManager().getSettings(ghEnv, -100, undefined, github);
+    const stored = Buffer.from(content, "base64").toString("utf8");
+    expect(stored).not.toContain("Secret Group");
+
+    const reread = await new GroupSettingsManager().getSettings(ghEnv, -100, undefined, github);
+    expect(reread.title).toBe("Secret Group");
+    expect(reread.cooldownSec).toBe(0);
   });
 });

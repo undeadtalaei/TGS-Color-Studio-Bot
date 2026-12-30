@@ -1,6 +1,8 @@
 import type { AppEnv, GroupSettings, GroupSettingsStore } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
 
+import { isSealed, openJson, sealJson } from "./private-store.js";
+
 const DEFAULT_GITHUB_REPO = "undeadtalaei/TGS-Color-Studio";
 const DEFAULT_GITHUB_BRANCH = "main";
 const GROUP_STORE_PATH = "assets/group-settings.json";
@@ -124,10 +126,14 @@ export class GroupSettingsManager {
           const data = (await res.json().catch(() => null)) as { content?: string; sha?: string } | null;
           if (data && typeof data.content === "string") {
             const parsed = JSON.parse(fromBase64Utf8(data.content));
-            const normalized = normalizeStore(parsed);
+            const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
             this.cache = normalized;
             this.cacheLoadedAt = now;
             this.lastSha = data.sha || null;
+            // One-time migration of a file that is still readable by anyone.
+            if (!isSealed(parsed) && data.sha && Object.keys(normalized.groups).length > 0) {
+              await this.writeStore(env, fetchImpl, normalized, data.sha, "chore(groups): encrypt group data").catch(() => false);
+            }
             return { store: normalized, sha: this.lastSha };
           }
         }
@@ -136,8 +142,8 @@ export class GroupSettingsManager {
         const res = await fetchImpl(rawUrl, { method: "GET" });
         if (res.ok) {
           const parsed = await res.json().catch(() => null);
-          if (parsed && typeof parsed === "object" && "groups" in parsed) {
-            const normalized = normalizeStore(parsed);
+          if (parsed && typeof parsed === "object" && ("groups" in parsed || isSealed(parsed))) {
+            const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
             this.cache = normalized;
             this.cacheLoadedAt = now;
             return { store: normalized, sha: null };
@@ -152,6 +158,37 @@ export class GroupSettingsManager {
     this.cache = fallback;
     this.cacheLoadedAt = now;
     return { store: fallback, sha: this.lastSha };
+  }
+
+  private async writeStore(
+    env: AppEnv,
+    fetchImpl: FetchLike,
+    store: GroupSettingsStore,
+    sha: string | null,
+    commitMessage: string
+  ): Promise<true | number> {
+    const repo = (env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+    const branch = (env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim();
+    const body: Record<string, unknown> = {
+      message: commitMessage,
+      content: toBase64Utf8(await sealJson(store, env.BOT_TOKEN)),
+      branch,
+    };
+    if (sha) body.sha = sha;
+    const res = await fetchImpl(`${GH_API_BASE}/repos/${repo}/contents/${GROUP_STORE_PATH}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "tgs-color-studio-bot",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return res.status;
+    const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;
+    if (saved?.content?.sha) this.lastSha = saved.content.sha;
+    return true;
   }
 
   async getSettings(
@@ -198,31 +235,9 @@ export class GroupSettingsManager {
     }
 
     try {
-      const repo = (env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
-      const branch = (env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim();
-      const url = `${GH_API_BASE}/repos/${repo}/contents/${GROUP_STORE_PATH}`;
-      const body: Record<string, unknown> = {
-        message: commitMessage,
-        content: toBase64Utf8(JSON.stringify(nextStore, null, 2) + "\n"),
-        branch,
-      };
-      if (sha) body.sha = sha;
-      const res = await fetchImpl(url, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "tgs-color-studio-bot",
-        },
-        body: JSON.stringify(body),
-      });
-      if (res.ok) {
-        const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;
-        if (saved?.content?.sha) this.lastSha = saved.content.sha;
-        return { settings: next, persisted: true };
-      }
-      if ((res.status === 409 || res.status === 422) && attempt < 2) {
+      const status = await this.writeStore(env, fetchImpl, nextStore, sha, commitMessage);
+      if (status === true) return { settings: next, persisted: true };
+      if ((status === 409 || status === 422) && attempt < 2) {
         return this.updateSettings(env, chatId, updater, commitMessage, fetchImpl, attempt + 1);
       }
     } catch {

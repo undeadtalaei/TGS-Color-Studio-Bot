@@ -1303,7 +1303,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, enabled: !cur.enabled, updatedBy: fromId }),
-              `chore(groups): toggle enabled for group ${chatIdCb}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1320,7 +1320,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, adminsOnly: !cur.adminsOnly, updatedBy: fromId }),
-              `chore(groups): toggle adminsOnly for group ${chatIdCb}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1338,7 +1338,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, cooldownSec: sec, updatedBy: fromId }),
-              `chore(groups): set cooldown ${sec}s for group ${chatIdCb}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1360,7 +1360,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 aiAdminsOnly: !(cur.aiAdminsOnly !== false),
                 updatedBy: fromId,
               }),
-              `chore(groups): toggle aiAdminsOnly for group ${chatIdCb}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             const aiAdm = settings.aiAdminsOnly !== false;
@@ -1391,7 +1391,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatIdCb,
               (cur) => ({ ...cur, title: chatTitle || cur.title, defaultTheme: nextTheme, updatedBy: fromId }),
-              `chore(groups): update default theme for group ${chatIdCb}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             await answerCallbackQuery(
@@ -1573,7 +1573,8 @@ export function createApp(options: CreateAppOptions = {}) {
               ).catch(() => {});
             }
 
-            const learnedBy = cq.from?.username ? `@${cq.from.username}` : String(fromId || "group");
+            // The profile file is public: do not record which group member asked.
+            const learnedBy = "group";
             const { profile: analyzedProf, visionNote } = await analyzePackForAdmin({
               setName: activeOrigin.setName,
               singleFileId: activeOrigin.setName ? undefined : activeOrigin.fileId,
@@ -2381,7 +2382,7 @@ export function createApp(options: CreateAppOptions = {}) {
               env,
               chatId,
               (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: null, updatedBy: senderId }),
-              `chore(groups): clear default theme for group ${chatId}`,
+              "chore(groups): update group settings",
               fetchImpl
             );
             await sendMessage(
@@ -2429,7 +2430,7 @@ export function createApp(options: CreateAppOptions = {}) {
             env,
             chatId,
             (cur) => ({ ...cur, title: msg.chat.title || cur.title, defaultTheme: nextTheme, updatedBy: senderId }),
-            `chore(groups): set theme ${nextTheme.label} for group ${chatId}`,
+            "chore(groups): update group settings",
             fetchImpl
           );
           await sendMessage(
@@ -2563,7 +2564,7 @@ export function createApp(options: CreateAppOptions = {}) {
                 env,
                 chatId,
                 (cur) => ({ ...cur, groupPack: null, updatedBy: senderId }),
-                `chore(groups): reset deleted group pack for ${chatId}`,
+                "chore(groups): update group settings",
                 fetchImpl
               );
               hint = "پک قبلی گروه حذف شده بود؛ دوباره <code>/addtogroup</code> بفرست تا پک جدید ساخته شود.";
@@ -2579,7 +2580,7 @@ export function createApp(options: CreateAppOptions = {}) {
             env,
             chatId,
             (cur) => ({ ...cur, title: msg.chat.title || cur.title, groupPack: updatedPack, updatedBy: senderId }),
-            `chore(groups): add sticker #${updatedPack.count} to group pack ${updatedPack.name}`,
+            "chore(groups): update group settings",
             fetchImpl
           );
 

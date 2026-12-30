@@ -52,6 +52,8 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "templates", description: "گالری تم‌های اختصاصی پک‌ها" },
   { command: "help", description: "راهنمای سریع کار با ربات" },
   { command: "myid", description: "نمایش شناسه عددی تلگرام" },
+  { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
+  { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
 ];
 
 export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
@@ -71,6 +73,8 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "settheme", description: "تنظیم تم پیش‌فرض گروه (ادمین)" },
   { command: "gsettings", description: "پنل تنظیمات گروه و دسترسی AI (ادمین)" },
   { command: "help", description: "راهنمای سریع در گروه" },
+  { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
+  { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
 ];
 
 /** In Telegram groups/supergroups, web_app buttons are rejected (BUTTON_TYPE_INVALID); always use url there. */
@@ -678,7 +682,10 @@ export function buildRecoloredStickerKeyboard(
   }
 
   const reportRow = originKey
-    ? [[btnGlass("🚩 رنگ اشتباه", { callback_data: `rep:${originKey}`.slice(0, 64) })]]
+    ? [[
+        btnGlass("🌈 رنگین‌کمون", { callback_data: `rc:orig:${originKey}:rainbow` }),
+        btnGlass("🚩 رنگ اشتباه", { callback_data: `rep:${originKey}`.slice(0, 64) }),
+      ]]
     : [];
 
   if (isGroup) {

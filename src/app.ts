@@ -1,3 +1,4 @@
+import { askVibeColor, makeRainbowLottie } from "./fx.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -264,6 +265,7 @@ export function createApp(options: CreateAppOptions = {}) {
   let originSeq = 0;
   const learningInFlight = new Set<string>();
   const reportedStickers = new Set<string>();
+  const fxCooldown = new Map<number, number>();
 
   const makeOriginKey = (origin: StickerOriginRecord): string => {
     for (const [k, v] of stickerOriginsByKey.entries()) {
@@ -551,7 +553,7 @@ export function createApp(options: CreateAppOptions = {}) {
       targetFileId: string;
       targetFileName: string;
       emoji?: string;
-      mode: "random" | "hex" | "template" | "preset" | "tpl_index" | "recipe";
+      mode: "random" | "hex" | "template" | "preset" | "tpl_index" | "recipe" | "rainbow";
       query?: string;
       isGroup: boolean;
       botUsername?: string;
@@ -589,7 +591,10 @@ export function createApp(options: CreateAppOptions = {}) {
       let outLottie: Record<string, unknown>;
       let labelUsed = "تصادفی";
 
-      if (params.mode === "random") {
+      if (params.mode === "rainbow") {
+        outLottie = makeRainbowLottie(lottie, learnedProfile?.parts).lottie;
+        labelUsed = "رنگین‌کمان";
+      } else if (params.mode === "random") {
         const res = recolorLottieRandom(lottie, undefined, learnedProfile);
         outLottie = res.lottie;
         labelUsed = `تصادفی (${res.hueShift}°)`;
@@ -1926,7 +1931,7 @@ export function createApp(options: CreateAppOptions = {}) {
             targetFileId: activeOrigin.fileId,
             targetFileName: activeOrigin.fileName,
             emoji,
-            mode: presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
+            mode: presetKey === "rainbow" ? "rainbow" : presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
             query: presetKey.startsWith("tpl:") ? presetKey.slice(4) : presetKey,
             isGroup: isGroupCb,
             botUsername,
@@ -2509,6 +2514,65 @@ export function createApp(options: CreateAppOptions = {}) {
           messageThreadId: threadId,
         });
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
+      }
+
+      // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
+      const fx = /^\/(rainbow|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+      if (fx) {
+        const fxName = fx[1].toLowerCase();
+        const mood = (fx[3] || "").trim();
+        const botName = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => "");
+        if (fx[2] && botName && fx[2].toLowerCase() !== botName.replace(/^@/, "").toLowerCase()) {
+          return c.json({ ok: true, ignored: "group_other_bot" });
+        }
+        const say = async (message: string, handled: string) => {
+          await sendMessage(env.BOT_TOKEN, chatId, message, undefined, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled });
+        };
+        if (inGroup) {
+          const settings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+          if (!settings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
+        }
+        const target = extractTgsFileFromMessage(msg.reply_to_message) ? msg.reply_to_message! : null;
+        const resolved = resolveStickerOrigin(chatId, target);
+        if (!resolved || !target || (fxName === "vibe" && !mood)) {
+          return say(
+            fxName === "vibe"
+              ? "✨ روی یک استیکر متحرک ریپلای کن و حس‌وحالش رو بنویس:\n<code>/vibe غروب کنار دریا</code>"
+              : "🌈 روی یک استیکر متحرک ریپلای کن و <code>/rainbow</code> بفرست.",
+            "fx_usage"
+          );
+        }
+        const lastRun = fxCooldown.get(chatId) || 0;
+        if (Date.now() - lastRun < 6000) return c.json({ ok: true, handled: "fx_cooldown" });
+        if (fxCooldown.size > 500) fxCooldown.clear();
+        fxCooldown.set(chatId, Date.now());
+
+        let hex = "";
+        if (fxName === "vibe") {
+          hex = (await askVibeColor(env, mood, fetchImpl)) || "";
+          if (!hex) return say("⚠️ الان به هوش مصنوعی دسترسی ندارم؛ کمی بعد دوباره امتحان کن.", "vibe_unavailable");
+        }
+        const done = await executeInstantRecolor({
+          chatId,
+          threadId,
+          replyToMessageId: target.message_id,
+          targetFileId: resolved.origin.fileId,
+          targetFileName: resolved.origin.fileName,
+          emoji: resolved.origin.emoji || "✨",
+          mode: fxName === "vibe" ? "hex" : "rainbow",
+          query: hex,
+          isGroup: inGroup,
+          botUsername: botName,
+          setName: resolved.origin.profileSetName || resolved.origin.setName,
+          origin: resolved.origin,
+          originKey: resolved.originKey,
+        });
+        if (!done.ok) return say("⚠️ رنگ‌آمیزی این استیکر ممکن نشد.", "fx_failed");
+        return c.json({ ok: true, handled: `fx_${fxName}` });
       }
 
       // ==== A. GROUP & SUPERGROUP ZERO-SPAM HANDLER ====

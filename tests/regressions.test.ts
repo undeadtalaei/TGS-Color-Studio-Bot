@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
+import { makeRainbowLottie } from "../src/fx.js";
 import { listStickerColors, recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
@@ -142,5 +143,18 @@ describe("color report", () => {
     const before = JSON.stringify(lottie);
     expect(listStickerColors(lottie)).toEqual(["#FF0000"]);
     expect(JSON.stringify(lottie)).toBe(before);
+  });
+});
+
+describe("rainbow", () => {
+  it("animates colored shapes, loops seamlessly and leaves eye whites alone", () => {
+    const fill = (k: number[]) => ({ ty: "fl", c: { a: 0, k } });
+    const input = { ip: 0, op: 180, layers: [{ shapes: [fill([1, 0, 0, 1]), fill([1, 1, 1, 1])] }] };
+    const out = makeRainbowLottie(input).lottie as { layers: Array<{ shapes: Array<{ c: { a: number; k: any[] } }> }> };
+    const [red, white] = out.layers[0].shapes;
+    expect(red.c.a).toBe(1);
+    expect(red.c.k[6].s).toEqual(red.c.k[0].s);
+    expect(red.c.k[2].s).toEqual([0, 1, 0, 1]);
+    expect(white.c.a).toBe(0);
   });
 });

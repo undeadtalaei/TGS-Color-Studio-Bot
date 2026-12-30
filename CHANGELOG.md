@@ -13,4 +13,5 @@
 - Template quick buttons use template ids (deleting a template no longer shifts them to the wrong one).
 - Inline mode: each template names and opens its own pack instead of always UtyaDuck.
 - "🚩 رنگ اشتباه" button (rep:<originKey>) sends the recolored sticker, pack and colors with roles to ADMIN_IDS.
+- /rainbow (and 🌈 button): animated hue cycle; /vibe <mood>: AI picks the theme color (src/fx.ts). Re-run /setup to list the commands.
 - Tests for these: tests/regressions.test.ts

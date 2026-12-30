@@ -3942,7 +3942,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const isCronTickPath = (path: string, method: string): boolean =>
-    method === "POST" && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick");
+    (method === "GET" || method === "POST") && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick");
 
   app.use("/api/*", async (c, next) => {
     if (

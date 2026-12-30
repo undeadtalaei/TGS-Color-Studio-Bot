@@ -37,24 +37,87 @@ export function makeRainbowLottie(
   const locked = lockedToneChecker(parts);
   let mutations = 0;
 
+  const keeps = (rgb: number[]): boolean => {
+    const hex = toHex(rgb);
+    const part = parts.find((p) => dist(p.hex, hex) <= 12);
+    const grey = Math.max(...rgb.slice(0, 3)) - Math.min(...rgb.slice(0, 3)) < 0.12;
+    return (
+      grey ||
+      locked(hex) ||
+      (part?.role === "protected" && !/نوک|beak/i.test(part.label || "")) ||
+      isFaceLabel(part?.label)
+    );
+  };
+  const unit = (v: number[]) => (Math.max(...v.slice(0, 3)) > 1 ? v.map((x, i) => (i < 3 ? x / 255 : x)) : v);
+  const span = end - start;
+  const spin = (rgb: number[], t: number) => rotate(rgb, (360 * (t - start)) / span);
+
+  /** Re-keys a static or already animated value so that its colors cycle over the loop. */
+  const cycle = (k: unknown[], recolor: (value: number[], t: number) => number[]) => {
+    const animated = typeof k[0] === "object";
+    const source = animated ? (k as Array<{ t: number; s?: number[]; e?: number[]; h?: number }>) : [];
+    const valueAt = (t: number): number[] => {
+      if (!animated) return k as number[];
+      let i = 0;
+      while (i + 1 < source.length && source[i + 1].t <= t) i++;
+      const from = source[i].s || source[i - 1]?.e || source[i - 1]?.s || [];
+      const next = source[i + 1];
+      const to = source[i].e || next?.s;
+      if (!next || !to || source[i].h === 1 || t <= source[i].t) return from;
+      const mix = (t - source[i].t) / (next.t - source[i].t);
+      return from.map((v, j) => v + ((to[j] ?? v) - v) * mix);
+    };
+    const times = new Set(Array.from({ length: 13 }, (_, i) => Math.round(start + (span * i) / 12)));
+    for (const kf of source) if (kf.t > start && kf.t < end) times.add(kf.t);
+    const ordered = [...times].sort((x, y) => x - y);
+    return ordered.map((t, i) => ({
+      t,
+      s: recolor(valueAt(t), t),
+      ...(i < ordered.length - 1 ? { i: { x: [1], y: [1] }, o: { x: [0], y: [0] } } : {}),
+    }));
+  };
+
+  const firstValue = (k: unknown[]): number[] =>
+    typeof k[0] === "object" ? (k[0] as { s?: number[] }).s || [] : (k as number[]);
+
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit);
     if (!node || typeof node !== "object") return;
-    const shape = node as { ty?: unknown; c?: { a?: number; k?: unknown } };
-    const k = shape.c?.k;
-    if ((shape.ty === "fl" || shape.ty === "st") && shape.c && Array.isArray(k) && typeof k[0] === "number") {
-      const rgb = k as number[];
-      const hex = toHex(rgb);
-      const part = parts.find((p) => dist(p.hex, hex) <= 12);
-      const grey = Math.max(...rgb.slice(0, 3)) - Math.min(...rgb.slice(0, 3)) < 0.12;
-      const keep = grey || locked(hex) || part?.role === "protected" && !/نوک|beak/i.test(part.label || "") || isFaceLabel(part?.label);
-      if (!keep) {
-        const frames = Array.from({ length: 7 }, (_, i) => ({
-          t: Math.round(start + ((end - start) * i) / 6),
-          s: [...rotate(rgb, i * 60), rgb[3] ?? 1],
-          ...(i < 6 ? { i: { x: [1], y: [1] }, o: { x: [0], y: [0] } } : {}),
-        }));
+    const shape = node as {
+      ty?: unknown;
+      c?: { a?: number; k?: unknown };
+      g?: { p?: number; k?: { a?: number; k?: unknown } };
+    };
+
+    const solid = shape.c?.k;
+    if ((shape.ty === "fl" || shape.ty === "st") && Array.isArray(solid) && solid.length) {
+      const samples = typeof solid[0] === "object" ? (solid as Array<{ s?: number[] }>).map((f) => f.s) : [solid as number[]];
+      if (samples.some((v) => v && !keeps(unit(v)))) {
+        const frames = cycle(solid, (v, t) => {
+          const rgb = unit(v);
+          return keeps(rgb) ? rgb : [...spin(rgb, t), rgb[3] ?? 1];
+        });
         shape.c = { a: 1, k: frames };
+        mutations++;
+      }
+    }
+
+    // Gradients store their color stops as [offset, r, g, b, ...], often followed by alpha stops.
+    const stops = shape.g?.k?.k;
+    const count = Number(shape.g?.p || 0);
+    if ((shape.ty === "gf" || shape.ty === "gs") && count > 0 && Array.isArray(stops) && stops.length) {
+      const colorsOf = (v: number[]) =>
+        Array.from({ length: Math.min(count, Math.floor(v.length / 4)) }, (_, i) => v.slice(i * 4 + 1, i * 4 + 4));
+      if (colorsOf(firstValue(stops)).some((c) => !keeps(unit(c)))) {
+        const frames = cycle(stops, (v, t) => {
+          const next = [...v];
+          colorsOf(v).forEach((c, i) => {
+            const rgb = unit(c);
+            next.splice(i * 4 + 1, 3, ...(keeps(rgb) ? rgb : spin(rgb, t)));
+          });
+          return next;
+        });
+        shape.g!.k = { a: 1, k: frames };
         mutations++;
       }
     }

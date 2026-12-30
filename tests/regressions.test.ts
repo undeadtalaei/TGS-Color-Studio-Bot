@@ -153,8 +153,22 @@ describe("rainbow", () => {
     const out = makeRainbowLottie(input).lottie as { layers: Array<{ shapes: Array<{ c: { a: number; k: any[] } }> }> };
     const [red, white] = out.layers[0].shapes;
     expect(red.c.a).toBe(1);
-    expect(red.c.k[6].s).toEqual(red.c.k[0].s);
-    expect(red.c.k[2].s).toEqual([0, 1, 0, 1]);
+    expect(red.c.k[12].s).toEqual(red.c.k[0].s);
+    expect(red.c.k[4].s).toEqual([0, 1, 0, 1]);
     expect(white.c.a).toBe(0);
+  });
+});
+
+describe("rainbow body", () => {
+  it("also animates gradient fills and already animated colors", () => {
+    const gradient = { ty: "gf", g: { p: 2, k: { a: 0, k: [0, 1, 0, 0, 1, 1, 0.5, 0] } } };
+    const animated = { ty: "fl", c: { a: 1, k: [{ t: 0, s: [1, 0.69, 0.09, 1] }, { t: 90, s: [1, 0.73, 0.21, 1] }] } };
+    const out = makeRainbowLottie({ ip: 0, op: 180, layers: [{ shapes: [gradient, animated] }] });
+    const [g, a] = (out.lottie as any).layers[0].shapes;
+    expect(out.mutations).toBe(2);
+    expect(g.g.k.a).toBe(1);
+    expect(g.g.k.k[4].s.slice(1, 4)).toEqual([0, 1, 0]);
+    expect(a.c.k.length).toBeGreaterThan(2);
+    expect(a.c.k[4].s).not.toEqual(a.c.k[0].s);
   });
 });

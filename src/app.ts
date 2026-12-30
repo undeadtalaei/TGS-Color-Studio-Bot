@@ -4289,7 +4289,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const expected = (env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET || "").trim();
     if (!expected) return false;
     const authorization = (c.req.header("Authorization") || "").trim();
-    const bearer = /^Bearer\\s+(.+)$/i.exec(authorization)?.[1] || "";
+    const bearer = /^Bearer\s+(.+)$/i.exec(authorization)?.[1] || "";
     const provided = (c.req.header("X-Cron-Secret") || bearer || c.req.query("secret") || "").trim();
     if (!provided || provided.length !== expected.length) return false;
     let diff = 0;

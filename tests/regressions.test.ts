@@ -563,6 +563,16 @@ describe("background publish jobs queue routes", () => {
     expect(tickJson.ok).toBe(true);
     expect(tickJson.summary.claimed).toBe(0);
 
+    const scheduledTick = await app.request(
+      "https://api.local/api/publish-jobs/tick",
+      { method: "GET", headers: { Authorization: "Bearer cron-secret-123" } },
+      env
+    );
+    expect(scheduledTick.status).toBe(200);
+    const scheduledJson = (await scheduledTick.json()) as { ok: boolean; summary: { claimed: number } };
+    expect(scheduledJson.ok).toBe(true);
+    expect(scheduledJson.summary.claimed).toBe(0);
+
     const initData = await signInitDataForTest(
       { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 888001, first_name: "Taha" }) },
       botToken

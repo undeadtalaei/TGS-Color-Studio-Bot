@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
-import { recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
+import { listStickerColors, recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
 
@@ -132,5 +132,15 @@ describe("beak colors", () => {
     });
     expect(Math.abs(hues[0] - 15)).toBeGreaterThan(30);
     for (const h of hues.slice(1)) expect(Math.abs(h - hues[0])).toBeLessThan(4);
+  });
+});
+
+describe("color report", () => {
+  it("lists each sticker color once without changing the sticker", () => {
+    const fill = { ty: "fl", c: { k: [1, 0, 0, 1] } };
+    const lottie = { layers: [{ shapes: [fill, structuredClone(fill)] }] };
+    const before = JSON.stringify(lottie);
+    expect(listStickerColors(lottie)).toEqual(["#FF0000"]);
+    expect(JSON.stringify(lottie)).toBe(before);
   });
 });

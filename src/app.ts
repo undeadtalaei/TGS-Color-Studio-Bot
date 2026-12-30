@@ -11,6 +11,7 @@ import {
   buildPaletteTemplateFromLottie,
   compressLottieToTgs,
   decompressTgsToLottie,
+  listStickerColors,
   findBestTemplateMatch,
   findCanonicalRecipeMatch,
   generateSpecializedTemplatesForPack,
@@ -262,6 +263,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const stickerOriginsByKey = new Map<string, StickerOriginRecord>();
   let originSeq = 0;
   const learningInFlight = new Set<string>();
+  const reportedStickers = new Set<string>();
 
   const makeOriginKey = (origin: StickerOriginRecord): string => {
     for (const [k, v] of stickerOriginsByKey.entries()) {
@@ -1770,6 +1772,66 @@ export function createApp(options: CreateAppOptions = {}) {
               bytes: result.bytes,
             });
           }
+        }
+
+        if (data.startsWith("rep:")) {
+          const origin =
+            stickerOriginsByKey.get(data.slice(4)) ||
+            resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message)?.origin;
+          const admins = (env.ADMIN_IDS || "")
+            .split(",")
+            .map((s) => Number(s.trim()))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          const reportKey = `${chatIdCb}:${msgIdCb}`;
+          const refuse = async (text: string, handled: string) => {
+            await safeAnswerCallback(cq.id, { text, showAlert: true });
+            return c.json({ ok: true, handled });
+          };
+          if (!origin) return refuse("استیکر اصلی پیدا نشد؛ دوباره رنگش کن و گزارش بده.", "report_no_source");
+          if (!admins.length) return refuse("ادمین ربات هنوز تنظیم نشده است.", "report_no_admin");
+          if (reportedStickers.has(reportKey)) return refuse("این استیکر قبلاً گزارش شده است.", "report_duplicate");
+          if (reportedStickers.size > 500) reportedStickers.clear();
+          reportedStickers.add(reportKey);
+
+          const download = async (fileId: string): Promise<Uint8Array> => {
+            const meta = await getFileMeta(env.BOT_TOKEN, fileId, fetchImpl);
+            const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path || "", fetchImpl);
+            if (!res.ok) throw new Error("download failed");
+            return new Uint8Array(await res.arrayBuffer());
+          };
+          const profile = await resolveProfileForOrigin(origin).catch(() => null);
+          const colors = await download(origin.fileId)
+            .then(decompressTgsToLottie)
+            .then(listStickerColors)
+            .catch(() => [] as string[]);
+          const lines = colors.slice(0, 30).map((hex) => {
+            const part = profile?.parts.find((p) => p.hex.toUpperCase() === hex.toUpperCase());
+            return `<code>${hex}</code> ${part ? `${part.role} ${escapeHtml(part.label || "")}` : "ثبت‌نشده"}`;
+          });
+          const report = [
+            "🚩 <b>گزارش رنگ اشتباه</b>",
+            `پک: <code>${escapeHtml(origin.setName || origin.profileSetName || "-")}</code> ${escapeHtml(origin.emoji || "")}`,
+            "رنگ‌های استیکر اصلی:",
+            ...lines,
+          ].join("\n");
+          const resultId = cq.message?.sticker?.file_id;
+          const resultBytes = resultId ? await download(resultId).catch(() => null) : null;
+          let delivered = 0;
+          for (const adminId of admins) {
+            try {
+              if (resultBytes) await sendSticker(env.BOT_TOKEN, { chatId: adminId, bytes: resultBytes }, fetchImpl);
+              await sendMessage(env.BOT_TOKEN, adminId, report, undefined, fetchImpl);
+              delivered++;
+            } catch {
+              // An admin who never started the bot cannot be messaged.
+            }
+          }
+          if (!delivered) {
+            reportedStickers.delete(reportKey);
+            return refuse("ارسال گزارش ممکن نشد.", "report_failed");
+          }
+          await safeAnswerCallback(cq.id, { text: "گزارش برای سازنده‌ی ربات ارسال شد ✓" });
+          return c.json({ ok: true, handled: "color_report" });
         }
 
         if (data.startsWith("rc:")) {

@@ -677,10 +677,15 @@ export function buildRecoloredStickerKeyboard(
     themeRow.push(btnGlass("🎨 تغییر تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }));
   }
 
+  const reportRow = originKey
+    ? [[btnGlass("🚩 رنگ اشتباه", { callback_data: `rep:${originKey}`.slice(0, 64) })]]
+    : [];
+
   if (isGroup) {
     return {
       inline_keyboard: [
         themeRow,
+        ...reportRow,
         [btnPrimary("🎨 استودیو", { url: studioUrl })],
       ],
     };
@@ -688,6 +693,7 @@ export function buildRecoloredStickerKeyboard(
   return {
     inline_keyboard: [
       themeRow,
+      ...reportRow,
       [btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } })],
     ],
   };

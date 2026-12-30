@@ -12,4 +12,5 @@
 - Webhook setup script requests callback_query, inline_query and my_chat_member.
 - Template quick buttons use template ids (deleting a template no longer shifts them to the wrong one).
 - Inline mode: each template names and opens its own pack instead of always UtyaDuck.
+- "🚩 رنگ اشتباه" button (rep:<originKey>) sends the recolored sticker, pack and colors with roles to ADMIN_IDS.
 - Tests for these: tests/regressions.test.ts

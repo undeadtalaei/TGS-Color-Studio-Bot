@@ -728,6 +728,16 @@ function withBeakFamily(
   };
 }
 
+/** Every distinct fill/stroke color of a sticker, without changing it. */
+export function listStickerColors(lottie: unknown): string[] {
+  const seen = new Set<string>();
+  walkAndMutateLottieColors(structuredClone(lottie) as never, (hex) => {
+    seen.add(hex);
+    return null;
+  });
+  return [...seen];
+}
+
 function hueDistanceDeg(h1: number, h2: number): number {
   const d = Math.abs(h1 - h2) % 360;
   return d > 180 ? 360 - d : d;

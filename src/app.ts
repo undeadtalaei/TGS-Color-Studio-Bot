@@ -4424,7 +4424,7 @@ export function createApp(options: CreateAppOptions = {}) {
     );
   });
 
-  app.get("/api/publish-jobs/:id", async (c) => {
+  app.get("/api/publish-jobs/:id{job_[a-z0-9_]+}", async (c) => {
     const env = getEnv(c);
     const auth = c.get("auth");
     const jobId = (c.req.param("id") || "").trim();

@@ -661,11 +661,14 @@ export function createApp(options: CreateAppOptions = {}) {
         outLottie = res.lottie;
         labelUsed = stripThemeCharacterPrefix(liveMatch.name, liveMatch.shortLabel);
       } else if (params.mode === "tpl_index") {
-        const idx = Number(params.query ?? -1);
+        const ref = String(params.query ?? "");
         const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
           catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
         }));
-        const chosen = idx >= 0 && idx < catalog.templates.length ? catalog.templates[idx] : null;
+        // Buttons carry the template id; older messages still carry a list position.
+        const chosen =
+          catalog.templates.find((t) => t.id === ref) ||
+          (/^\d+$/.test(ref) ? catalog.templates[Number(ref)] : null);
         if (!chosen) return { ok: false, reason: "قالب تخصصی پیدا نشد" };
         const res = recolorLottieWithTemplate(lottie, chosen, learnedProfile);
         outLottie = res.lottie;
@@ -1085,6 +1088,7 @@ export function createApp(options: CreateAppOptions = {}) {
           : catalog.templates.slice(0, 5);
 
         for (const tpl of matchedTemplates.slice(0, 8)) {
+          const tplPack = resolveTemplatePack(tpl) || "UtyaDuck";
           const pc = tpl.previewColors;
           const colorLine = pc
             ? `بدنه: <code>${escapeHtml(pc.body)}</code> • دورخط: <code>${escapeHtml(pc.stroke)}</code>`
@@ -1092,7 +1096,7 @@ export function createApp(options: CreateAppOptions = {}) {
           results.push({
             type: "article",
             id: `tpl_${tpl.id}`.slice(0, 64),
-            title: `🦆 ${tpl.name}`,
+            title: `🎨 ${tpl.name}`,
             description: (tpl.description || tpl.group).slice(0, 120),
             input_message_content: {
               message_text: [
@@ -1100,13 +1104,13 @@ export function createApp(options: CreateAppOptions = {}) {
                 `<i>${escapeHtml(tpl.description || tpl.group)}</i>`,
                 colorLine,
                 "",
-                "دکمه پایین را بزن تا پک اردک مستقیم در استودیو باز شود:",
+                `دکمه پایین را بزن تا پک <code>${escapeHtml(tplPack)}</code> در استودیو باز شود:`,
               ].join("\n"),
               parse_mode: "HTML",
             },
             reply_markup: {
               inline_keyboard: [
-                [btnPrimary("🎨 اعمال روی پک اردک", { url: buildGroupStudioUrl(botUsername, env, "pack_UtyaDuck") })],
+                [btnPrimary("🎨 باز کردن پک در استودیو", { url: buildGroupStudioUrl(botUsername, env, `pack_${tplPack}`) })],
                 [btnGlass("✨ باز کردن ربات استودیو", { url: `${TME_BASE}/${botUsername}` })],
               ],
             },
@@ -3426,7 +3430,7 @@ export function createApp(options: CreateAppOptions = {}) {
             const em = rec ? THEME_EMOJI_BY_SLUG[rec.slug] || "🎨" : "🎨";
             return {
               label: `${em} ${pure.slice(0, 14)}`,
-              callbackData: `rc:tpl:${idx}`,
+              callbackData: `rc:tpl:${new TextEncoder().encode(t.id).length <= 57 ? t.id : idx}`,
             };
           });
         } else if (knownProf && pvOriginKey) {

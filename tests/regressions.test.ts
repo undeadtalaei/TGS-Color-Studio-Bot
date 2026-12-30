@@ -3,6 +3,7 @@ import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
 import { recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
+import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
 
 const env = { BOT_TOKEN: "t" } as never;
 const offline = (async () => new Response("", { status: 500 })) as typeof fetch;
@@ -11,6 +12,42 @@ describe("regressions", () => {
   it("matches a pack by its color fingerprint", async () => {
     const found = await new PackProfileManager().findProfile(env, { stickerHexes: BUILTIN_UTYA_PROFILE.fingerprint }, offline);
     expect(found?.setName).toBe("UtyaDuck");
+  });
+
+  it("shows a text-correction action on a newly learned AI result", () => {
+    const screen = buildAiKnownPackPickerScreen({
+      profile: BUILTIN_UTYA_PROFILE,
+      originKey: "origin_feedback_test",
+      studioUrl: "https://example.com/studio",
+      isGroup: true,
+      justLearned: true,
+    });
+    const markup = JSON.stringify(screen.replyMarkup);
+    expect(markup).toContain("ai:feedback:origin_feedback_test");
+  });
+
+  it("sends user feedback to Vision and bypasses the previous analysis cache", async () => {
+    const prompts: string[] = [];
+    const profile = { ...BUILTIN_UTYA_PROFILE, setName: "feedback_text_regression" };
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || "{}")) as { contents?: Array<{ parts?: Array<{ text?: string }> }> };
+      prompts.push(body.contents?.[0]?.parts?.find((part) => typeof part.text === "string")?.text || "");
+      const text = JSON.stringify({ parts: [{ hex: profile.parts[0].hex, role: "accent", labelFa: "نوک" }] });
+      return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
+    }) as unknown as typeof fetch;
+    const params = {
+      env: { GEMINI_API_KEY: "k-feedback-regression" } as never,
+      profile,
+      images: [{ mimeType: "image/webp", base64: "F".repeat(64) }],
+      fetchImpl,
+    };
+    const first = await analyzePackWithVision(params);
+    const feedback = "این رنگ مربوط به نوک است، نه بدنه.";
+    const corrected = await analyzePackWithVision({ ...params, correctionText: feedback });
+    expect(first.ok).toBe(true);
+    expect(corrected.ok).toBe(true);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain(feedback);
   });
 
   it("moves to the next Gemini model when one is rate limited", async () => {

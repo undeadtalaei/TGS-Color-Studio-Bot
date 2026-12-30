@@ -546,9 +546,13 @@ export function buildAiKnownPackPickerScreen(params: {
     );
   }
 
+  if (params.justLearned) {
+    rows.push([btnSuccess("✍️ اصلاح تحلیل AI با متن", { callback_data: `ai:feedback:${params.originKey}`.slice(0, 64) })]);
+  }
+
   rows.push([
     btnSuccess("🎲 تصادفی هماهنگ", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
-      btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${params.originKey}`.slice(0, 64) }),
+    btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${params.originKey}`.slice(0, 64) }),
     btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
   ]);
   if (params.isGroup) {
@@ -705,6 +709,7 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
     "",
     "<b>مدیریت گروه (ادمین‌ها):</b>",
     "• <code>/settheme سایبرپانک</code> · <code>/addtogroup</code> · <code>/gsettings</code>",
+    "• اگر تحلیل AI اشتباه بود، در کارت نتیجه روی <b>اصلاح تحلیل با متن</b> بزن و توضیح بده.",
   ].join("\n");
 
   return {
@@ -738,6 +743,7 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "<b>ادمین‌های گروه:</b>",
     "• <code>/settheme سایبرپانک</code> (یا <code>/settheme off</code>)",
     "• <code>/addtogroup</code> · <code>/gsettings</code>",
+    "• اگر AI بخشی از استیکر را اشتباه شناخت، از دکمه <b>اصلاح تحلیل با متن</b> در نتیجه استفاده کن.",
   ].join("\n");
 
   return {

@@ -224,8 +224,15 @@ export async function deleteMessage(
   }
 }
 
-export async function sendSticker(
-  botToken: string,
+export async function sendStickerByFileId(botToken: string, params: { chatId: number; fileId: string; emoji?: string; replyToMessageId?: number; messageThreadId?: number }, fetchImpl: FetchLike = fetch): Promise<TelegramMessage | null> {
+  const body: Record<string, unknown> = { chat_id: params.chatId, sticker: params.fileId, emoji: sanitizeEmoji(params.emoji || "✨") };
+  if (params.messageThreadId) body.message_thread_id = params.messageThreadId;
+  if (params.replyToMessageId) body.reply_parameters = { message_id: params.replyToMessageId, allow_sending_without_reply: true };
+  const result = await callTelegramApi<TelegramMessage | boolean>(botToken, "sendSticker", body, fetchImpl);
+  return result && typeof result === "object" && "message_id" in result ? result : null;
+}
+
+export async function sendSticker(  botToken: string,
   params: {
     chatId: number;
     bytes: Uint8Array;

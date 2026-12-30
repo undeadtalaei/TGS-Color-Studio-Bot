@@ -1,3 +1,4 @@
+import { isBlackTone, isFaceLabel, isWhiteTone, lockedToneChecker } from "./locked-colors.js";
 import type { AnatomyRole, DuckPreviewColors, GlobalTemplate, GlobalTemplateMapping, PackColorPart, PackProfile } from "./types.js";
 
 export const DUCK_GROUP_NAME = "🦆 اردک (Utya Duck)";
@@ -1026,7 +1027,9 @@ export function recolorLottieWithProfile(
     return rgbToHsl(r.r, r.g, r.b);
   })();
 
+  const isLockedTone = lockedToneChecker(profile.parts);
   const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+    if (isLockedTone(origHex)) return null;
     const rgb = hexToRgb(origHex);
     let bestPart: (typeof partsWithRgb)[number] | null = null;
     let bestD = Infinity;
@@ -1041,7 +1044,7 @@ export function recolorLottieWithProfile(
       // Uncatalogued color (props like tears, hearts, fire, glasses) -> KEEP UNTOUCHED!
       return null;
     }
-    if (bestPart.role === "protected") return null;
+    if (bestPart.role === "protected" || isFaceLabel(bestPart.label)) return null;
     if (bestPart.role === "accent") {
       if (!targets.accent) return null;
       if (accentParts.length >= 2 && primaryAccent) {
@@ -1092,6 +1095,7 @@ export function recolorLottieWithTemplate(
   const enabledRules = (template.mappings || [])
     .filter((m) => m.enabled !== false && isValidHex(m.source) && isValidHex(m.target))
     .map((m) => ({
+      sourceHex: normalizeHex(m.source),
       srcRgb: hexToRgb(m.source),
       target: normalizeHex(m.target),
       maxDist: Math.max(18, Math.min(120, Number(m.tolerance || 3) * 8.5)),
@@ -1108,6 +1112,8 @@ export function recolorLottieWithTemplate(
       let bestTarget: string | null = null;
       let bestD = Infinity;
       for (const r of enabledRules) {
+        if (isWhiteTone(origHex) && !isWhiteTone(r.sourceHex)) continue;
+        if (isBlackTone(origHex) && !isBlackTone(r.sourceHex)) continue;
         const d = rgbDist(rgb, r.srcRgb);
         if (d <= r.maxDist && d < bestD) {
           bestD = d;
@@ -1153,7 +1159,7 @@ export function recolorLottieRandom(
     const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
       const { r, g, b } = hexToRgb(origHex);
       const { h, s, l } = rgbToHsl(r, g, b);
-      if (s < 12 || l < 15 || l > 94) return null;
+      if (s < 12 || l < 15 || l > 94 || isWhiteTone(origHex) || isBlackTone(origHex)) return null;
       return hslToHex((h + shift) % 360, clamp(s, 36, 92), l);
     });
     return { lottie: cloned, mutations, hueShift: shift };

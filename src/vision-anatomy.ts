@@ -1,5 +1,6 @@
 import type { AnatomyRole, AppEnv, PackColorPart, PackProfile } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
+import { isFaceLabel } from "./locked-colors.js";
 import { normalizeHex } from "./tgs-analyzer.js";
 
 const DEFAULT_GEMINI_MODEL = "gemini-helium";
@@ -141,7 +142,7 @@ function applyCachedToProfile(profile: PackProfile, cached: CachedVisionEntry): 
     if (!hit) return part;
     return {
       ...part,
-      role: hit.role,
+      role: isFaceLabel(hit.labelFa) ? ("protected" as const) : hit.role,
       label: hit.labelFa || part.label,
     };
   });
@@ -192,6 +193,8 @@ function buildVisionPrompt(profile: PackProfile, isIsolatedColorMap: boolean): s
     '- "highlight": specular gloss / bright reflection on the main body',
     '- "accent": ONE distinct secondary part that looks great in a contrasting color (examples: duck beak, cherry stem/leaf, cat ears/collar, hat, scarf, belly patch)',
     '- "protected": MUST NEVER be recolored (eyes, pupils, eye white/glare, eyebrows, mouth interior, tongue, pink blush cheeks, teeth, or unrelated props like tears/hearts/food)',
+    "",
+    "Strict rules: eye whites, eye glare, pupils, iris, eyebrows, teeth, tongue, mouth and cheeks are ALWAYS protected, even if white looks like a highlight. Pure white and pure black are never highlight or accent.",
     "",
     "Return ONLY valid JSON with this exact schema:",
     "{",

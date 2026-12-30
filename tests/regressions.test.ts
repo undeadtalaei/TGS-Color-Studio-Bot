@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
+import { recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 
 const env = { BOT_TOKEN: "t" } as never;
@@ -48,5 +49,29 @@ describe("group data privacy", () => {
     const reread = await new GroupSettingsManager().getSettings(ghEnv, -100, undefined, github);
     expect(reread.title).toBe("Secret Group");
     expect(reread.cooldownSec).toBe(0);
+  });
+});
+
+describe("locked face colors", () => {
+  const colorsAfter = (parts: Array<[string, string]>, inputs: string[]) => {
+    const shapes = inputs.map((hex) => ({
+      ty: "fl",
+      c: { k: [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255).concat(1) },
+    }));
+    const out = recolorLottieWithHex({ layers: [{ shapes }] }, "#FF2E63", {
+      ...BUILTIN_UTYA_PROFILE,
+      parts: parts.map(([hex, role]) => ({ hex, role: role as never, coverage: 1, fillCount: 3, strokeCount: 0 })),
+    }).lottie as { layers: Array<{ shapes: Array<{ c: { k: number[] } }> }> };
+    return out.layers[0].shapes.map((s) => s.c.k.slice(0, 3).map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join(""));
+  };
+
+  it("keeps eye whites and pupils even if the profile marks them recolorable", () => {
+    const out = colorsAfter([["#FFD527", "body"], ["#FFFFFF", "highlight"], ["#000000", "stroke"]], ["#FFD527", "#FFFFFF", "#000000"]);
+    expect(out[0]).not.toBe("ffd527");
+    expect(out.slice(1)).toEqual(["ffffff", "000000"]);
+  });
+
+  it("still recolors a white character", () => {
+    expect(colorsAfter([["#FFFFFF", "body"]], ["#FFFFFF"])[0]).not.toBe("ffffff");
   });
 });

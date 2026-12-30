@@ -4288,7 +4288,9 @@ export function createApp(options: CreateAppOptions = {}) {
   const verifyCronSecret = (c: Context<{ Bindings: AppEnv; Variables: AppVariables }>, env: AppEnv): boolean => {
     const expected = (env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET || "").trim();
     if (!expected) return false;
-    const provided = (c.req.header("X-Cron-Secret") || c.req.query("secret") || "").trim();
+    const authorization = (c.req.header("Authorization") || "").trim();
+    const bearer = /^Bearer\\s+(.+)$/i.exec(authorization)?.[1] || "";
+    const provided = (c.req.header("X-Cron-Secret") || bearer || c.req.query("secret") || "").trim();
     if (!provided || provided.length !== expected.length) return false;
     let diff = 0;
     for (let i = 0; i < expected.length; i++) {
@@ -4459,7 +4461,7 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  app.post("/api/publish-jobs/tick", async (c) => {
+  const handlePublishJobsTick = async (c: Context<{ Bindings: AppEnv; Variables: AppVariables }>) => {
     const env = getEnv(c);
     if (!verifyCronSecret(c, env)) {
       return c.json({ ok: false, error: "Forbidden: invalid cron secret" }, 403);
@@ -4492,7 +4494,11 @@ export function createApp(options: CreateAppOptions = {}) {
     );
 
     return c.json({ ok: true, summary });
-  });
+  };
+
+  // Vercel Schedules sends GET by default for this configured route.
+  app.get("/api/publish-jobs/tick", handlePublishJobsTick);
+  app.post("/api/publish-jobs/tick", handlePublishJobsTick);
 
 
   app.get("/api/admin/status", (c) => {

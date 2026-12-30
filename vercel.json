@@ -26,5 +26,12 @@
       "source": "/api/(.*)",
       "destination": "/api/index"
     }
-  ]
+  ],
+  "schedules": {
+    "publish-queue": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/publish-jobs/tick",
+      "requestMethod": "GET"
+    }
+  }
 }

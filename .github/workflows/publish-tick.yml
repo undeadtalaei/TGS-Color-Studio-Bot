@@ -1,0 +1,28 @@
+name: Publish Queue Tick
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger publish worker
+        env:
+          BOT_API_URL: ${{ secrets.BOT_API_URL }}
+          PUBLISH_CRON_SECRET: ${{ secrets.PUBLISH_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          BASE_URL="${BOT_API_URL%/}"
+          for i in 1 2 3; do
+            echo "Tick #$i"
+            curl -fsS -X POST "${BASE_URL}/api/publish-jobs/tick" \
+              -H "X-Cron-Secret: ${PUBLISH_CRON_SECRET}" \
+              -H "Content-Type: application/json"
+            echo ""
+            if [ "$i" -lt 3 ]; then
+              sleep 90
+            fi
+          done

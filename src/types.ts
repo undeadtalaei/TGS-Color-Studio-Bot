@@ -75,6 +75,8 @@ export interface TelegramDocument {
 }
 
 export interface TelegramMessage {
+  /** Set when posting as a chat, e.g. anonymous group admins. */
+  sender_chat?: { id: number; type?: string };
   message_id: number;
   message_thread_id?: number;
   chat: { id: number; type: string; title?: string };

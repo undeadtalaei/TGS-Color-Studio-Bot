@@ -516,7 +516,9 @@ export function buildAiKnownPackPickerScreen(params: {
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
   const icon = params.profile.icon || "✨";
   const statusBadge = params.justLearned
-    ? "✅ <b>تحلیل AI کامل شد و ۱۲ تم اختصاصی ساخته شد</b>"
+    ? params.profile.visionAnalyzed
+      ? "✅ <b>تحلیل AI کامل شد و ۱۲ تم اختصاصی ساخته شد</b>"
+      : "✅ <b>۱۲ تم ساخته شد (با موتور داخلی، بدون AI)</b>"
     : "🧠 <b>پک شناخته‌شده — ۱۲ تم اختصاصی آماده است</b>";
 
   const lines = [

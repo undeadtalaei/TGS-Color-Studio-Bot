@@ -15,9 +15,10 @@ const VALID_ROLES = new Set<AnatomyRole>([
 const VISION_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const VISION_CACHE_MAX = 64;
 const VISION_REQUEST_TIMEOUT_MS = 18000;
+const VISION_TOTAL_BUDGET_MS = 30000; // must stay well under the 60s serverless limit
 const KEY_QUOTA_COOLDOWN_MS = 1000 * 60 * 5; // 5 minutes fast circuit-breaker on 429
 const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_OPENROUTER_MODELS = ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free"];
+const DEFAULT_OPENROUTER_MODELS = ["google/gemma-4-31b-it:free", "openrouter/free", "nvidia/nemotron-3.5-super-vl:free"];
 
 export interface VisionImageInput {
   mimeType: string;
@@ -256,10 +257,6 @@ async function fetchWithTimeout(
   }
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Resilient Gemini Vision Auto-Anatomy Engine (v3.0.0):
  * - Supports multi-key rotation via GEMINI_API_KEY + GEMINI_API_KEYS
@@ -274,6 +271,7 @@ async function tryOpenRouterVision(params: {
   images: VisionImageInput[];
   isIsolatedColorMap: boolean;
   fetchImpl: FetchLike;
+  deadline: number;
 }): Promise<{ ok: boolean; model: string; entry?: CachedVisionEntry; error?: string; quotaHit?: boolean }> {
   const apiKey = (params.env.OPENROUTER_API_KEY || "").trim();
   if (!apiKey) return { ok: false, model: "openrouter", error: "OPENROUTER_API_KEY ثبت نشده است" };
@@ -297,6 +295,8 @@ async function tryOpenRouterVision(params: {
 
   let lastErr = "پاسخی از OpenRouter دریافت نشد";
   for (const m of models) {
+    const remaining = params.deadline - Date.now();
+    if (remaining < 2000) break;
     try {
       const res = await fetchWithTimeout(
         params.fetchImpl,
@@ -314,11 +314,12 @@ async function tryOpenRouterVision(params: {
             messages: [{ role: "user", content: contentParts }],
           }),
         },
-        VISION_REQUEST_TIMEOUT_MS
+        Math.min(VISION_REQUEST_TIMEOUT_MS, remaining)
       );
       if (res.status === 429) {
-        keyCooldownUntil.set(keyHash, Date.now() + KEY_QUOTA_COOLDOWN_MS);
-        return { ok: false, model: m, error: "سهمیه OpenRouter موقتاً تکمیل است", quotaHit: true };
+        // Free models are rate-limited individually; try the next one.
+        lastErr = "سهمیه OpenRouter موقتاً تکمیل است";
+        continue;
       }
       if (!res.ok) {
         lastErr = `OpenRouter HTTP ${res.status}`;
@@ -345,6 +346,10 @@ async function tryOpenRouterVision(params: {
           role: roleClean,
           labelFa: typeof item.labelFa === "string" && item.labelFa.trim() ? item.labelFa.trim().slice(0, 28) : undefined,
         };
+      }
+      if (Object.keys(partsMap).length === 0) {
+        lastErr = "خروجی OpenRouter رنگی را دسته‌بندی نکرده بود";
+        continue;
       }
       const entry: CachedVisionEntry = {
         expiresAt: Date.now() + VISION_CACHE_TTL_MS,
@@ -513,6 +518,7 @@ export async function analyzePackWithVision(params: {
         [
           model,
           "gemini-helium",
+          "gemini-3.5-flash-lite",
           "gemini-4-hydrogen",
           "gemini-4-neon",
           "gemini-4-carbon",
@@ -528,29 +534,63 @@ export async function analyzePackWithVision(params: {
       },
     });
 
-    const now = Date.now();
-    const activeKeys = apiKeys.filter((k) => (keyCooldownUntil.get(fastHash(k)) || 0) <= now);
-    if (activeKeys.length === 0) {
-      return {
-        ok: false,
+    const providerOrder = (params.env.AI_PROVIDER_ORDER || "gemini,openrouter")
+      .toLowerCase()
+      .split(/[,\s]+/)
+      .filter(Boolean);
+    const openRouterFirst = hasOpenRouter && providerOrder[0] === "openrouter";
+    const deadline = Date.now() + VISION_TOTAL_BUDGET_MS;
+    // Keep part of the budget for the OpenRouter fallback when one is configured.
+    const geminiDeadline = hasOpenRouter && !openRouterFirst ? deadline - 12000 : deadline;
+
+    const runOpenRouter = async () => {
+      const orRes = await tryOpenRouterVision({
+        env: params.env,
         profile: params.profile,
-        reason: "quota_exceeded",
-        error: "سهمیه API موقتاً تکمیل است — آناتومی با موتور هوشمند داخلی تحلیل شد.",
-        model,
-        latencyMs: Date.now() - startedAt,
-      };
-    }
+        images: validImages,
+        isIsolatedColorMap: Boolean(params.isIsolatedColorMap),
+        fetchImpl,
+        deadline,
+      });
+      if (orRes.ok && orRes.entry) {
+        writeCache(cacheKey, orRes.entry);
+        return {
+          success: {
+            ok: true,
+            profile: applyCachedToProfile(params.profile, orRes.entry),
+            model: orRes.model,
+            cached: false,
+            latencyMs: Date.now() - startedAt,
+          } as VisionAnatomyResult,
+          orRes,
+        };
+      }
+      return { success: null, orRes };
+    };
 
     let usedModel = model;
     let lastError = "پاسخی از سرویس بینایی دریافت نشد";
     let lastReason: "quota_exceeded" | "api_error" | "parse_error" = "api_error";
 
-    for (const apiKey of activeKeys) {
-      const keyHash = fastHash(apiKey);
-      let keyQuotaHit = false;
+    if (openRouterFirst) {
+      const { success, orRes } = await runOpenRouter();
+      if (success) return success;
+      if (orRes.error) lastError = orRes.error;
+    }
+
+    for (const apiKey of apiKeys) {
 
       for (let i = 0; i < candidateModels.length; i++) {
         const m = candidateModels[i];
+        const remaining = geminiDeadline - Date.now();
+        if (remaining < 2000) break;
+        // Gemini quotas are per model, so the cooldown is per key + model.
+        const cooldownKey = fastHash(`${apiKey}:${m}`);
+        if ((keyCooldownUntil.get(cooldownKey) || 0) > Date.now()) {
+          lastReason = "quota_exceeded";
+          lastError = "سهمیه API موقتاً تکمیل است — آناتومی با موتور هوشمند داخلی تحلیل شد.";
+          continue;
+        }
         usedModel = m;
         const ep = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
         const reqInit: RequestInit = {
@@ -560,25 +600,23 @@ export async function analyzePackWithVision(params: {
         };
 
         try {
-          let res = await fetchWithTimeout(fetchImpl, ep, reqInit);
-          if (res.status === 503) {
-            await sleepMs(250 + Math.floor(Math.random() * 250));
-            res = await fetchWithTimeout(fetchImpl, ep, reqInit);
-          }
+          const res = await fetchWithTimeout(fetchImpl, ep, reqInit, Math.min(VISION_REQUEST_TIMEOUT_MS, remaining));
 
           if (res.status === 429) {
-            // Fast circuit-breaker: 429 quota/billing applies to the entire key/project
-            keyCooldownUntil.set(keyHash, Date.now() + KEY_QUOTA_COOLDOWN_MS);
-            keyQuotaHit = true;
+            keyCooldownUntil.set(cooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
             lastReason = "quota_exceeded";
             lastError = "سهمیه API موقتاً تکمیل است — آناتومی با موتور هوشمند داخلی تحلیل شد.";
-            break;
+            continue;
           }
 
           if (!res.ok) {
             lastReason = "api_error";
             lastError = `سرویس بینایی موقتاً در دسترس نبود (HTTP ${res.status}) — از موتور داخلی استفاده شد.`;
-            if (res.status !== 404 && res.status !== 503) break;
+            const errBody = await res.text().catch(() => "");
+            if (res.status === 401 || /API_KEY_INVALID|API key not valid/i.test(errBody)) {
+              lastError = "کلید Gemini نامعتبر است — از موتور داخلی استفاده شد.";
+              break;
+            }
             continue;
           }
 
@@ -622,6 +660,11 @@ export async function analyzePackWithVision(params: {
                 : undefined,
             partsMap,
           };
+          if (Object.keys(partsMap).length === 0) {
+            lastError = "خروجی بینایی معتبر نبود — از موتور داخلی استفاده شد.";
+            lastReason = "parse_error";
+            continue;
+          }
           writeCache(cacheKey, entry);
 
           return {
@@ -639,37 +682,11 @@ export async function analyzePackWithVision(params: {
           lastReason = "api_error";
         }
       }
-
-      if (!keyQuotaHit) {
-        // Non-quota failure on a key: try next key if available
-        continue;
-      }
     }
 
-    const providerOrder = (params.env.AI_PROVIDER_ORDER || "gemini,openrouter")
-      .toLowerCase()
-      .split(/[,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (providerOrder.includes("openrouter") && hasOpenRouter) {
-      const orRes = await tryOpenRouterVision({
-        env: params.env,
-        profile: params.profile,
-        images: validImages,
-        isIsolatedColorMap: Boolean(params.isIsolatedColorMap),
-        fetchImpl,
-      });
-      if (orRes.ok && orRes.entry) {
-        writeCache(cacheKey, orRes.entry);
-        return {
-          ok: true,
-          profile: applyCachedToProfile(params.profile, orRes.entry),
-          model: orRes.model,
-          cached: false,
-          latencyMs: Date.now() - startedAt,
-        };
-      }
+    if (!openRouterFirst && hasOpenRouter && providerOrder.includes("openrouter")) {
+      const { success, orRes } = await runOpenRouter();
+      if (success) return success;
       if (orRes.error) {
         lastError = orRes.error;
         if (orRes.quotaHit) lastReason = "quota_exceeded";

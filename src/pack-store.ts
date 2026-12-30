@@ -73,8 +73,8 @@ function hexDistSq(a: string, b: string): number {
   const pb = b.replace(/^#/, "");
   if (pa.length !== 6 || pb.length !== 6) return 1e9;
   const dr = parseInt(pa.slice(0, 2), 16) - parseInt(pb.slice(0, 2), 16);
-  const dg = parseInt(pa.slice(2, 4), 16) - parseInt(pb.slice(4, 6), 16);
-  const db = parseInt(pa.slice(4, 6), 16) - parseInt(pb.slice(6, 8), 16);
+  const dg = parseInt(pa.slice(2, 4), 16) - parseInt(pb.slice(2, 4), 16);
+  const db = parseInt(pa.slice(4, 6), 16) - parseInt(pb.slice(4, 6), 16);
   return dr * dr + dg * dg + db * db;
 }
 

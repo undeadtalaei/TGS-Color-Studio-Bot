@@ -200,7 +200,7 @@ function parseSlashCommand(
   rawText: string,
   botUsername: string
 ): { cmd: string; arg: string; addressedToOtherBot: boolean } | null {
-  const m = (rawText || "").trim().match(/^\/([a-zA-Z0-9_]+)(?:@([a-zA-Z0-9_]+))?(?:\s+([\s\S]+))?$/);
+  const m = (rawText || "").trim().match(/^\/([a-zA-Z0-9_]+|تم)(?:@([a-zA-Z0-9_]+))?(?:\s+([\s\S]+))?$/);
   if (!m) return null;
   const cmd = m[1].toLowerCase();
   const targetBot = (m[2] || "").toLowerCase();
@@ -259,6 +259,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const stickerOriginsByUniqueId = new Map<string, StickerOriginRecord>();
   const stickerOriginsByKey = new Map<string, StickerOriginRecord>();
   let originSeq = 0;
+  const learningInFlight = new Set<string>();
 
   const makeOriginKey = (origin: StickerOriginRecord): string => {
     for (const [k, v] of stickerOriginsByKey.entries()) {
@@ -916,6 +917,7 @@ export function createApp(options: CreateAppOptions = {}) {
       botUsername: string;
       effectiveCdMs: number;
       aiAdminsOnly: boolean;
+      senderIsAnonymousAdmin?: boolean;
     }) => {
       const targetMsg = extractTgsFileFromMessage(params.msg.reply_to_message)
         ? params.msg.reply_to_message!
@@ -947,7 +949,7 @@ export function createApp(options: CreateAppOptions = {}) {
         : buildMiniAppLink(miniAppBase, apiOrigin, origin.setName ? origin.setName : { fileId: origin.fileId, fileName: origin.fileName });
 
       const _kp = await resolveProfileForOrigin(origin);
-      const knownProfile = isPackForgotten(_kp?.setName || origin.setName, originKey) ? null : _kp;
+      const knownProfile = isPackForgotten(_kp?.setName, originKey) || isPackForgotten(origin.setName) ? null : _kp;
       const requestedRec = params.arg ? findCanonicalRecipeMatch(params.arg) : null;
 
       if (knownProfile) {
@@ -1003,7 +1005,9 @@ export function createApp(options: CreateAppOptions = {}) {
       // Unknown pack -> offer AI analysis button
       const canAnalyze = !params.isGroup
         ? true
-        : !params.aiAdminsOnly || (await isGroupAdmin(env, params.chatId, params.senderId));
+        : !params.aiAdminsOnly ||
+          Boolean(params.senderIsAnonymousAdmin) ||
+          (await isGroupAdmin(env, params.chatId, params.senderId));
       const screen = buildAiUnknownPackScreen({
         packTitle: origin.setName || origin.fileName.replace(/\.tgs$/i, ""),
         setName: origin.setName,
@@ -1329,7 +1333,7 @@ export function createApp(options: CreateAppOptions = {}) {
           }
 
           if (data.startsWith("gs:cd:")) {
-            const sec = Math.max(0, Math.min(60, Number(data.slice(6)) || 8));
+            const sec = Math.max(0, Math.min(60, Number.isFinite(Number(data.slice(6))) ? Number(data.slice(6)) : 8));
             const { settings } = await groupStore.updateSettings(
               env,
               chatIdCb,
@@ -1464,36 +1468,38 @@ export function createApp(options: CreateAppOptions = {}) {
               );
 
           if (action === "clr") {
-            const setName = activeOrigin.setName || "";
+            // Pack analyses are shared by every chat, so only bot admins may delete them.
+            if (!cbIsAdmin) {
+              await safeAnswerCallback(cq.id, {
+                text: "⛔️ حذف تحلیل فقط برای ادمین ربات باز است",
+                showAlert: true,
+              });
+              return c.json({ ok: true, handled: "ai_clear_forbidden" });
+            }
+            const known = await resolveProfileForOrigin(activeOrigin);
+            const setName = known?.setName || activeOrigin.setName || "";
+            if (known) {
+              await packStore.deleteProfile(env, known.id, fetchImpl);
+            }
             const removed = clearVisionCacheForPack(setName, activeOriginKey);
-            markPackForgotten(setName, activeOriginKey);
-            if (activeOriginKey) {
-              stickerOriginsByKey.delete(activeOriginKey);
-            }
-            if (cq.message?.message_id) {
-              await editMessageText(
-                env.BOT_TOKEN,
-                chatIdCb,
-                cq.message.message_id,
-                [
-                  `🧩 <b>${escapeHtml(setName || "پک استیکر")}</b>`,
-                  "تحلیل قبلی حذف شد — این پک اکنون <b>ناشناس</b> است.",
-                  "برای تحلیل از اول با هوش مصنوعی، دوباره روی استیکر ریپلای کن و /ai بزن.",
-                ].join("\n"),
-                fetchImpl
-              ).catch(() => undefined);
-            }
-            await safeAnswerCallback(cq.id, {
-              text: "تحلیل حذف شد؛ پک اکنون ناشناس است.",
-              showAlert: true,
-            });
+            markPackForgotten(activeOrigin.setName);
+            activeOrigin.profileSetName = undefined;
+            await safeAnswerCallback(cq.id, { text: "تحلیل حذف شد ✓" });
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatIdCb,
+              `🧩 <b>${escapeHtml(setName || "پک استیکر")}</b>\nتحلیل قبلی حذف شد. برای تحلیل دوباره روی استیکر ریپلای کن و /ai بزن.`,
+              undefined,
+              fetchImpl,
+              { messageThreadId: threadIdCb }
+            );
             return c.json({ ok: true, handled: "ai_clear_analysis", removed });
           }
 
           if (action === "menu") {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
             const _kp = await resolveProfileForOrigin(activeOrigin);
-            const knownProf = isPackForgotten(_kp?.setName || activeOrigin.setName, activeOriginKey) ? null : _kp;
+            const knownProf = isPackForgotten(_kp?.setName, activeOriginKey) || isPackForgotten(activeOrigin.setName) ? null : _kp;
             if (knownProf) {
               const screen = buildAiKnownPackPickerScreen({
                 profile: knownProf,
@@ -1543,6 +1549,13 @@ export function createApp(options: CreateAppOptions = {}) {
               }
             }
 
+            const learnKey = `${chatIdCb}:${activeOrigin.setName || activeOrigin.fileId}`;
+            if (learningInFlight.has(learnKey)) {
+              await safeAnswerCallback(cq.id, { text: "⏳ تحلیل این پک همین الان در حال انجام است" });
+              return c.json({ ok: true, handled: "ai_learn_busy" });
+            }
+            learningInFlight.add(learnKey);
+            try {
             await answerCallbackQuery(
               env.BOT_TOKEN,
               { callbackQueryId: cq.id, text: "🧠 در حال تحلیل آناتومی و ساخت ۱۲ تم اختصاصی..." },
@@ -1568,7 +1581,15 @@ export function createApp(options: CreateAppOptions = {}) {
               singleThumbFileId: activeOrigin.thumbFileId,
               learnedBy,
             });
-            const { profile: savedProf } = await packStore.upsertProfile(env, analyzedProf, fetchImpl);
+            let savedProf = analyzedProf;
+            let saveNote: string | undefined;
+            try {
+              savedProf = (await packStore.upsertProfile(env, analyzedProf, fetchImpl)).profile;
+            } catch {
+              saveNote = "ذخیره دائمی تحلیل انجام نشد؛ ممکن است بعداً دوباره تحلیل لازم باشد.";
+            }
+            unmarkPackForgotten(activeOrigin.setName, activeOriginKey);
+            unmarkPackForgotten(savedProf.setName);
             activeOrigin.profileSetName = savedProf.setName;
 
             const specialized = generateSpecializedTemplatesForPack(savedProf, learnedBy);
@@ -1605,7 +1626,7 @@ export function createApp(options: CreateAppOptions = {}) {
               studioUrl,
               isGroup: isGroupCb,
               justLearned: true,
-              visionNote,
+              visionNote: [visionNote, saveNote].filter(Boolean).join(" · ") || undefined,
             });
             await sendOrEdit(chatIdCb, msgIdCb, knownScreen, threadIdCb);
             return c.json({
@@ -1615,6 +1636,26 @@ export function createApp(options: CreateAppOptions = {}) {
               generated_count: specialized.length,
               applied_slug: extraArg || null,
             });
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : "خطای ناشناخته";
+              if (msgIdCb) {
+                await editMessageText(
+                  env.BOT_TOKEN,
+                  {
+                    chatId: chatIdCb,
+                    messageId: msgIdCb,
+                    text: `⚠️ تحلیل پک ناموفق بود: <code>${escapeHtml(reason.slice(0, 200))}</code>`,
+                    replyMarkup: {
+                      inline_keyboard: [[btnSuccess("🔁 تلاش دوباره", { callback_data: data.slice(0, 64) })]],
+                    },
+                  },
+                  fetchImpl
+                ).catch(() => {});
+              }
+              return c.json({ ok: false, handled: "ai_learn_failed", error: reason });
+            } finally {
+              learningInFlight.delete(learnKey);
+            }
           }
 
           if (action === "tpl" || action === "rnd") {
@@ -2221,6 +2262,12 @@ export function createApp(options: CreateAppOptions = {}) {
           cq.id,
           { text: err instanceof Error ? err.message.slice(0, 180) : "خطا در پردازش دکمه", showAlert: true }
         );
+        // The callback is usually answered already, so also report the failure in the group.
+        if (isGroupCb && chatIdCb) {
+          await sendMessage(env.BOT_TOKEN, chatIdCb, "⚠️ انجام این کار ناموفق بود، دوباره امتحان کن.", undefined, fetchImpl, {
+            messageThreadId: threadIdCb,
+          }).catch(() => undefined);
+        }
         return c.json({ ok: false, error: err instanceof Error ? err.message : "Callback error" }, 200);
       }
     }
@@ -2244,7 +2291,11 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== A. GROUP & SUPERGROUP ZERO-SPAM HANDLER ====
       if (inGroup) {
-        const botUsername = env.BOT_USERNAME || "";
+        const botUsername =
+          env.BOT_USERNAME ||
+          (/^\/|@/.test(text)
+            ? await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => "")
+            : "");
         const parsed = parseSlashCommand(text, botUsername);
         const mentionedBot =
           Boolean(botUsername) &&
@@ -2265,11 +2316,14 @@ export function createApp(options: CreateAppOptions = {}) {
         const groupStudioUrl = buildGroupStudioUrl(resolvedBot, env, "studio");
         const groupDuckUrl = buildGroupStudioUrl(resolvedBot, env, "pack_UtyaDuck");
         const gSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+        const isAnonymousAdmin = msg.sender_chat?.id === chatId;
+        const senderIsGroupAdmin = async (): Promise<boolean> =>
+          isAnonymousAdmin || (await isGroupAdmin(env, chatId, senderId));
         const effectiveCdMs = gSettings.updatedAt > 0 ? gSettings.cooldownSec * 1000 : groupCooldownMs;
 
         // ---- Group Admin Commands (/gsettings, /settheme, /addtogroup) ----
         if (cmd === "gsettings" || cmd === "settings") {
-          const allowed = await isGroupAdmin(env, chatId, senderId);
+          const allowed = await senderIsGroupAdmin();
           if (!allowed) {
             await sendMessage(
               env.BOT_TOKEN,
@@ -2290,7 +2344,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
 
         if (cmd === "settheme") {
-          const allowed = await isGroupAdmin(env, chatId, senderId);
+          const allowed = await senderIsGroupAdmin();
           if (!allowed) {
             await sendMessage(
               env.BOT_TOKEN,
@@ -2390,7 +2444,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
 
         if (cmd === "addtogroup") {
-          const allowed = await isGroupAdmin(env, chatId, senderId);
+          const allowed = await senderIsGroupAdmin();
           if (!allowed) {
             await sendMessage(
               env.BOT_TOKEN,
@@ -2421,6 +2475,18 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "addtogroup_no_sticker" });
           }
 
+          if (!gSettings.groupPack && isAnonymousAdmin) {
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatId,
+              "👤 برای ساخت پک گروه باید با حساب خودت (نه ادمین ناشناس) دستور را بفرستی.",
+              undefined,
+              fetchImpl,
+              { replyToMessageId: msg.message_id, messageThreadId: threadId }
+            );
+            return c.json({ ok: true, handled: "addtogroup_anonymous" });
+          }
+
           await sendChatAction(env.BOT_TOKEN, chatId, "upload_document", fetchImpl, threadId);
           const meta = await getFileMeta(env.BOT_TOKEN, targetTgs.fileId, fetchImpl);
           if (!meta.file_path) throw new Error("فایل استیکر از تلگرام دریافت نشد");
@@ -2445,6 +2511,7 @@ export function createApp(options: CreateAppOptions = {}) {
           let updatedPack = existingPack;
           let createdNow = false;
 
+          try {
           if (!existingPack) {
             const packTitle = `${(msg.chat.title || "پک گروه").trim().slice(0, 46)} • TGS Studio`.slice(0, 64);
             const setName = buildUniqueSetName(senderId, msg.chat.title || `g${Math.abs(chatId)}`, resolvedBot);
@@ -2484,6 +2551,29 @@ export function createApp(options: CreateAppOptions = {}) {
               updatedAt: Date.now(),
             };
           }
+          } catch (err) {
+            const raw = err instanceof Error ? err.message : "";
+            let hint = `خطای تلگرام: <code>${escapeHtml(raw.slice(0, 160))}</code>`;
+            if (/PEER_ID_INVALID|user not found|bot was blocked/i.test(raw)) {
+              hint = "صاحب پک باید اول در پیوی ربات دکمه Start را بزند، بعد دوباره <code>/addtogroup</code> بفرست.";
+            } else if (/STICKERS_TOO_MUCH/i.test(raw)) {
+              hint = "پک گروه پر شده است.";
+            } else if (/STICKERSET_INVALID/i.test(raw) && existingPack) {
+              await groupStore.updateSettings(
+                env,
+                chatId,
+                (cur) => ({ ...cur, groupPack: null, updatedBy: senderId }),
+                `chore(groups): reset deleted group pack for ${chatId}`,
+                fetchImpl
+              );
+              hint = "پک قبلی گروه حذف شده بود؛ دوباره <code>/addtogroup</code> بفرست تا پک جدید ساخته شود.";
+            }
+            await sendMessage(env.BOT_TOKEN, chatId, `⚠️ ${hint}`, undefined, fetchImpl, {
+              replyToMessageId: msg.message_id,
+              messageThreadId: threadId,
+            });
+            return c.json({ ok: true, handled: "addtogroup_failed" });
+          }
 
           await groupStore.updateSettings(
             env,
@@ -2521,7 +2611,7 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: true, ignored: "group_disabled" });
         }
         if (gSettings.adminsOnly) {
-          const allowed = await isGroupAdmin(env, chatId, senderId);
+          const allowed = await senderIsGroupAdmin();
           if (!allowed) {
             return c.json({ ok: true, ignored: "group_admins_only" });
           }
@@ -2559,6 +2649,7 @@ export function createApp(options: CreateAppOptions = {}) {
             botUsername: resolvedBot,
             effectiveCdMs,
             aiAdminsOnly: gSettings.aiAdminsOnly !== false,
+            senderIsAnonymousAdmin: isAnonymousAdmin,
           });
           return c.json(aiRes);
         }
@@ -2604,11 +2695,18 @@ export function createApp(options: CreateAppOptions = {}) {
               origin,
               originKey,
             });
-            return c.json({
-              ok: true,
-              handled: "group_default_theme_recolor",
-              label: resTheme.ok ? resTheme.label : stripThemeCharacterPrefix(gSettings.defaultTheme.label),
-            });
+            if (!resTheme.ok) {
+              await sendMessage(
+                env.BOT_TOKEN,
+                chatId,
+                "⚠️ تم پیش‌فرض گروه دیگر در دسترس نیست. یکی از این تم‌ها را انتخاب کن:",
+                buildGroupQuickPickerKeyboard(groupStudioUrl, originKey),
+                fetchImpl,
+                { replyToMessageId: targetMsg.message_id, messageThreadId: threadId }
+              );
+              return c.json({ ok: true, handled: "group_default_theme_missing" });
+            }
+            return c.json({ ok: true, handled: "group_default_theme_recolor", label: resTheme.label });
           }
 
           if (!arg || arg === "?" || arg === "منو") {
@@ -3205,9 +3303,10 @@ export function createApp(options: CreateAppOptions = {}) {
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
-          `خطا در خواندن پک از تلگرام: <code>${escapeHtml(message)}</code>`,
+          `⚠️ انجام درخواست ناموفق بود: <code>${escapeHtml(message.slice(0, 200))}</code>`,
           undefined,
-          fetchImpl
+          fetchImpl,
+          { replyToMessageId: msg.message_id, messageThreadId: threadId }
         );
       } catch {
         // Ignore secondary reply failures

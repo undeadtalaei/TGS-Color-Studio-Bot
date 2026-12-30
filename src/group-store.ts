@@ -66,7 +66,7 @@ function normalizeStore(raw: unknown): GroupSettingsStore {
         ...v,
         chatId: cid,
         enabled: v.enabled !== false,
-        cooldownSec: Math.max(0, Math.min(120, Number(v.cooldownSec ?? 8) || 8)),
+        cooldownSec: Math.max(0, Math.min(120, Number.isFinite(Number(v.cooldownSec ?? 8)) ? Number(v.cooldownSec ?? 8) : 8)),
         adminsOnly: Boolean(v.adminsOnly),
         aiAdminsOnly: v.aiAdminsOnly !== false,
         defaultTheme: v.defaultTheme
@@ -171,7 +171,8 @@ export class GroupSettingsManager {
     chatId: number,
     updater: (current: GroupSettings) => GroupSettings,
     commitMessage: string,
-    fetchImpl: FetchLike = fetch
+    fetchImpl: FetchLike = fetch,
+    attempt = 0
   ): Promise<{ settings: GroupSettings; persisted: boolean }> {
     const { store, sha } = await this.fetchRemoteStore(env, fetchImpl, true);
     const cur = store.groups[String(chatId)] || defaultGroupSettings(chatId);
@@ -220,6 +221,9 @@ export class GroupSettingsManager {
         const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;
         if (saved?.content?.sha) this.lastSha = saved.content.sha;
         return { settings: next, persisted: true };
+      }
+      if ((res.status === 409 || res.status === 422) && attempt < 2) {
+        return this.updateSettings(env, chatId, updater, commitMessage, fetchImpl, attempt + 1);
       }
     } catch {
       // Keep in-memory state if remote write fails transiently

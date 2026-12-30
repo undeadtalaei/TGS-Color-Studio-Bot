@@ -35,7 +35,7 @@ menuUrl.searchParams.set("api", PUBLIC_API_URL);
 
 const webhookBody = {
   url: webhookUrl,
-  allowed_updates: ["message"],
+  allowed_updates: ["message", "inline_query", "callback_query", "my_chat_member"],
   drop_pending_updates: true,
 };
 if (WEBHOOK_SECRET) webhookBody.secret_token = WEBHOOK_SECRET;

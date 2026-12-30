@@ -373,17 +373,43 @@ async function tryOpenRouterVision(params: {
 }
 
 
-export function clearVisionCacheForPack(setName?: string | null): number {
-  const normalizedSet = (setName || "").trim().toLowerCase();
+const forgottenPackKeys = new Set<string>();
+
+function normalizePackKey(value?: string | null): string {
+  return (value || "").trim().toLowerCase();
+}
+
+export function markPackForgotten(setName?: string | null, originKey?: string | null): void {
+  const s = normalizePackKey(setName);
+  const o = normalizePackKey(originKey);
+  if (s) forgottenPackKeys.add(s);
+  if (o) forgottenPackKeys.add(o);
+}
+
+export function isPackForgotten(setName?: string | null, originKey?: string | null): boolean {
+  const s = normalizePackKey(setName);
+  const o = normalizePackKey(originKey);
+  return Boolean((s && forgottenPackKeys.has(s)) || (o && forgottenPackKeys.has(o)));
+}
+
+export function clearVisionCacheForPack(setName?: string | null, originKey?: string | null): number {
+  const normalizedSet = normalizePackKey(setName);
+  const normalizedOrigin = normalizePackKey(originKey);
   let removed = 0;
   for (const [key, entry] of visionCache.entries()) {
-    if (!normalizedSet || key.toLowerCase().includes(normalizedSet) || (entry.characterNameFa || "").toLowerCase().includes(normalizedSet)) {
+    const keyLower = key.toLowerCase();
+    const charLower = (entry.characterNameFa || "").toLowerCase();
+    const matchesSet = normalizedSet && (keyLower.includes(normalizedSet) || charLower.includes(normalizedSet));
+    const matchesOrigin = normalizedOrigin && keyLower.includes(normalizedOrigin);
+    if (matchesSet || matchesOrigin || (!normalizedSet && !normalizedOrigin)) {
       visionCache.delete(key);
       removed += 1;
     }
   }
+  markPackForgotten(setName, originKey);
   return removed;
 }
+
 
 export function hasConfiguredVisionProvider(env: AppEnv): boolean {
   return hasConfiguredGeminiKey(env) || Boolean((env.OPENROUTER_API_KEY || "").trim());

@@ -68,6 +68,8 @@ import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
 import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey,
   clearVisionCacheForPack,
+  isPackForgotten,
+  markPackForgotten,
   hasConfiguredVisionProvider, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,
@@ -1460,9 +1462,14 @@ export function createApp(options: CreateAppOptions = {}) {
               );
 
           if (action === "clr") {
-            const removed = clearVisionCacheForPack(activeOrigin.setName || activeOriginKey);
+            const setName = activeOrigin.setName || "";
+            const removed = clearVisionCacheForPack(setName, activeOriginKey);
+            markPackForgotten(setName, activeOriginKey);
+            if (activeOriginKey) {
+              stickerOriginsByKey.delete(activeOriginKey);
+            }
             await safeAnswerCallback(cq.id, {
-              text: removed > 0 ? "تحلیل کش‌شده پک حذف شد." : "تحلیل کش‌شده‌ای برای این پک ثبت نشده بود.",
+              text: "تحلیل پک حذف و فراموش شد؛ از این به بعد ناشناس می‌ماند.",
               showAlert: true,
             });
             return c.json({ ok: true, handled: "ai_clear_analysis", removed });

@@ -18,8 +18,24 @@ export interface PublishWorkerOptions {
   workerId?: string;
   maxJobsPerTick?: number;
   appendBatchSize?: number;
+  preparationConcurrency?: number;
   stepBudgetMs?: number;
   fetchImpl?: FetchLike;
+}
+
+/** Runs independent preparation tasks concurrently while preserving input order. */
+export async function mapWithConcurrency<T, R>(values: readonly T[], concurrency: number, mapper: (value: T, index: number) => Promise<R>): Promise<R[]> {
+  const limit = Math.max(1, Math.min(values.length || 1, Math.floor(concurrency) || 1));
+  const results = new Array<R>(values.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= values.length) return;
+      results[index] = await mapper(values[index], index);
+    }
+  }));
+  return results;
 }
 
 export interface PublishWorkerSummary {
@@ -44,7 +60,8 @@ export async function runPublishQueueWorker(
   const fetchImpl = opts.fetchImpl ?? fetch;
   const workerId = opts.workerId || `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const maxJobsPerTick = opts.maxJobsPerTick ?? 3;
-  const appendBatchSize = opts.appendBatchSize ?? 4;
+  const appendBatchSize = Math.max(1, Math.min(10, opts.appendBatchSize ?? 4));
+  const preparationConcurrency = Math.max(1, Math.min(8, opts.preparationConcurrency ?? 4));
   const stepBudgetMs = opts.stepBudgetMs ?? 24_000;
 
   const jobs = await jobStore.claimNextRunnableJobs(env, workerId, maxJobsPerTick, 90_000, fetchImpl);
@@ -68,9 +85,8 @@ export async function runPublishQueueWorker(
         ? `${tmeBase}/addemoji/${job.setName}`
         : `${tmeBase}/addstickers/${job.setName}`;
 
-    const buildUploadItems = async (slice: typeof items): Promise<UploadStickerItem[]> => {
-      const out: UploadStickerItem[] = [];
-      for (const it of slice) {
+    const buildUploadItems = async (slice: typeof items): Promise<UploadStickerItem[]> =>
+      mapWithConcurrency(slice, preparationConcurrency, async (it) => {
         const meta = await getFileMeta(env.BOT_TOKEN, it.sourceFileId, fetchImpl);
         if (!meta.file_path) throw new Error(`Missing file_path for ${it.sourceFileId}`);
         const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
@@ -79,13 +95,9 @@ export async function runPublishQueueWorker(
         const lottie = await decompressTgsToLottie(raw);
         const recolored = await recolorItem(lottie, it, job.setName);
         const bytes = await compressLottieToTgs(recolored);
-        if (bytes.byteLength > 64 * 1024) {
-          throw new Error(`Sticker #${it.index + 1} exceeds 64KB`);
-        }
-        out.push({ bytes, fileName: `sticker_${it.index + 1}.tgs`, emoji: it.emoji || "✨" });
-      }
-      return out;
-    };
+        if (bytes.byteLength > 64 * 1024) throw new Error(`Sticker #${it.index + 1} exceeds 64KB`);
+        return { bytes, fileName: `sticker_${it.index + 1}.tgs`, emoji: it.emoji || "✨" };
+      });
 
     try {
       if (!createdOnTelegram && cursor < items.length) {

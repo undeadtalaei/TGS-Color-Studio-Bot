@@ -15,4 +15,5 @@
 - "🚩 رنگ اشتباه" button (rep:<originKey>) sends the recolored sticker, pack and colors with roles to ADMIN_IDS.
 - /rainbow (and 🌈 button): animated hue cycle; /vibe <mood>: AI picks the theme color (src/fx.ts). Re-run /setup to list the commands.
 - /vibe now applies full AI palettes (3 variants in private, 1 in groups) with built-in fallbacks; added /disco. Rainbow: synced hue, darker outlines, gradients/keyframes included.
+- FX menu (/fx, 🎇 button): rainbow, disco, pulse and 8 one-tap vibes; animated output falls back to fewer keyframes above 64 KB.
 - Tests for these: tests/regressions.test.ts

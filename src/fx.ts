@@ -57,7 +57,7 @@ function compOffsets(root: any): Map<unknown, number> {
  */
 export type VibePalette = { name: string; body: string; outline: string; accent: string; light: string };
 
-export type FxStyle = { disco?: boolean; palette?: VibePalette };
+export type FxStyle = { disco?: boolean; pulse?: boolean; lite?: boolean; palette?: VibePalette };
 
 export function makeRainbowLottie(
   lottie: unknown,
@@ -112,7 +112,7 @@ export function makeRainbowLottie(
       const mix = (t - source[i].t) / (next.t - source[i].t);
       return from.map((v, j) => v + ((to[j] ?? v) - v) * mix);
     };
-    const steps = style.disco ? 6 : 12;
+    const steps = style.disco || style.lite ? 6 : 12;
     const times = new Set(Array.from({ length: steps + 1 }, (_, i) => Math.round(start - offset + (span * i) / steps)));
     for (const kf of source) if (kf.t > start - offset && kf.t < end - offset) times.add(kf.t);
     const ordered = [...times].sort((x, y) => x - y);
@@ -136,6 +136,11 @@ export function makeRainbowLottie(
     const outline = part?.role === "stroke" || /خط دور|دورخط/.test(part?.label || "") || (isStroke && part?.role !== "body");
     const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;
     if (style.palette) return fromPalette(rgb, part?.role, outline);
+    if (style.pulse) {
+      // A soft breathing glow: the original color swells towards white and back.
+      const glow = 0.45 * Math.sin((Math.PI * (t + offset - start)) / span) ** 2;
+      return rgb.slice(0, 3).map((v) => Math.round((v + (1 - v) * glow) * 1000) / 1000);
+    }
     // Disco jumps between six colors instead of gliding.
     const at = style.disco ? start + Math.floor(((t + offset - start) / span) * 6) * (span / 6) - offset : t;
     return spin(rgb, at).map((v) => Math.round(v * factor * 1000) / 1000);
@@ -285,3 +290,22 @@ export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: Fetc
   const found = parsePalettes(data?.choices?.[0]?.message?.content);
   return found.length ? found : builtinVibe(mood);
 }
+
+/** One-tap effects shown in the FX menu; none of them needs AI. */
+export const FX_PRESETS: Array<{ id: string; label: string; style: FxStyle }> = [
+  { id: "rainbow", label: "🌈 رنگین‌کمون", style: {} },
+  { id: "disco", label: "🪩 دیسکو", style: { disco: true } },
+  { id: "pulse", label: "💫 نبض نور", style: { pulse: true } },
+  ...(
+    [
+      ["sunset", "🌇 غروب", "غروب"],
+      ["sea", "🌊 دریا", "دریا"],
+      ["forest", "🌿 جنگل", "جنگل"],
+      ["night", "🌌 کهکشان", "کهکشان"],
+      ["fire", "🔥 گدازه", "آتش"],
+      ["neon", "⚡ نئون", "نئون"],
+      ["love", "🍭 آب‌نبات", "عشق"],
+      ["ice", "❄️ یخی", "یخ"],
+    ] as const
+  ).map(([id, label, word]) => ({ id, label, style: { palette: builtinVibe(word)[0] } })),
+];

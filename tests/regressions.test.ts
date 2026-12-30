@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
-import { askVibePalettes, makeRainbowLottie } from "../src/fx.js";
+import { FX_PRESETS, askVibePalettes, makeRainbowLottie } from "../src/fx.js";
 import { listStickerColors, recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
@@ -229,5 +229,15 @@ describe("vibe and disco", () => {
   it("falls back to built-in palettes without any AI key", async () => {
     const found = await askVibePalettes({} as never, "غروب کنار دریا", (async () => new Response("", { status: 500 })) as never);
     expect(found.length).toBeGreaterThan(0);
+  });
+});
+
+describe("fx presets", () => {
+  it("all produce a changed sticker and keep callback ids short", () => {
+    const sticker = { ip: 0, op: 180, layers: [{ shapes: [{ ty: "fl", c: { a: 0, k: [1, 0.69, 0.09, 1] } }] }] };
+    for (const preset of FX_PRESETS) {
+      expect(makeRainbowLottie(sticker, [], preset.style).mutations).toBe(1);
+      expect(preset.id.length).toBeLessThan(10);
+    }
   });
 });

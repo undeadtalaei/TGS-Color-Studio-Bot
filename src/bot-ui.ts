@@ -52,6 +52,7 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "templates", description: "گالری تم‌های اختصاصی پک‌ها" },
   { command: "help", description: "راهنمای سریع کار با ربات" },
   { command: "myid", description: "نمایش شناسه عددی تلگرام" },
+  { command: "fx", description: "منوی افکت‌های متحرک و وایب (ریپلای)" },
   { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
   { command: "disco", description: "استیکر دیسکو با پرش رنگ (ریپلای)" },
   { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
@@ -74,6 +75,7 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "settheme", description: "تنظیم تم پیش‌فرض گروه (ادمین)" },
   { command: "gsettings", description: "پنل تنظیمات گروه و دسترسی AI (ادمین)" },
   { command: "help", description: "راهنمای سریع در گروه" },
+  { command: "fx", description: "منوی افکت‌های متحرک و وایب (ریپلای)" },
   { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
   { command: "disco", description: "استیکر دیسکو با پرش رنگ (ریپلای)" },
   { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
@@ -685,8 +687,7 @@ export function buildRecoloredStickerKeyboard(
 
   const reportRow = originKey
     ? [[
-        btnGlass("🌈 رنگین‌کمون", { callback_data: `rc:orig:${originKey}:rainbow` }),
-        btnGlass("🪩 دیسکو", { callback_data: `rc:orig:${originKey}:disco` }),
+        btnGlass("🎇 افکت‌ها", { callback_data: `fx:${originKey}` }),
         btnGlass("🚩 رنگ اشتباه", { callback_data: `rep:${originKey}`.slice(0, 64) }),
       ]]
     : [];

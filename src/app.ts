@@ -1,4 +1,4 @@
-import { askVibePalettes, makeRainbowLottie, type FxStyle } from "./fx.js";
+import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle } from "./fx.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -266,6 +266,14 @@ export function createApp(options: CreateAppOptions = {}) {
   const learningInFlight = new Set<string>();
   const reportedStickers = new Set<string>();
   const fxCooldown = new Map<number, number>();
+  const FX_MENU_TEXT = "🎇 <b>استودیو افکت</b>\nیک لمس کن تا ساخته بشه. برای حس‌وحال دلخواه هم ریپلای کن: <code>/vibe شب بارونی</code>";
+  const fxMenuKeyboard = (originKey: string) => {
+    const buttons = FX_PRESETS.map((p) => btnGlass(p.label, { callback_data: `fxr:${originKey}:${p.id}` }));
+    const rows = [buttons.slice(0, 3)];
+    for (let i = 3; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
+    return { inline_keyboard: rows };
+  };
 
   const makeOriginKey = (origin: StickerOriginRecord): string => {
     for (const [k, v] of stickerOriginsByKey.entries()) {
@@ -594,7 +602,14 @@ export function createApp(options: CreateAppOptions = {}) {
 
       if (params.mode === "rainbow") {
         outLottie = makeRainbowLottie(lottie, learnedProfile?.parts, params.fx).lottie;
-        labelUsed = params.fx?.palette?.name || (params.fx?.disco ? "دیسکو" : "رنگین‌کمان");
+        // Telegram rejects animated stickers above 64 KB, so fall back to fewer keyframes.
+        if ((await compressLottieToTgs(outLottie)).byteLength > 64 * 1024) {
+          outLottie = makeRainbowLottie(lottie, learnedProfile?.parts, { ...params.fx, lite: true }).lottie;
+          if ((await compressLottieToTgs(outLottie)).byteLength > 64 * 1024) {
+            return { ok: false, reason: "too_large" };
+          }
+        }
+        labelUsed = params.fx?.palette?.name || (params.fx?.disco ? "دیسکو" : params.fx?.pulse ? "نبض نور" : "رنگین‌کمان");
       } else if (params.mode === "random") {
         const res = recolorLottieRandom(lottie, undefined, learnedProfile);
         outLottie = res.lottie;
@@ -1780,6 +1795,52 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
 
+        if (data.startsWith("fx:") || data.startsWith("fxr:")) {
+          const [kind, key, presetId] = data.split(":");
+          const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
+          const origin = stickerOriginsByKey.get(key) || source?.origin;
+          if (!origin) {
+            await safeAnswerCallback(cq.id, { text: "استیکر اصلی پیدا نشد؛ دوباره بفرستش.", showAlert: true });
+            return c.json({ ok: true, handled: "fx_no_source" });
+          }
+          if (kind === "fx") {
+            await safeAnswerCallback(cq.id);
+            await sendMessage(env.BOT_TOKEN, chatIdCb, FX_MENU_TEXT, fxMenuKeyboard(key), fetchImpl, {
+              replyToMessageId: msgIdCb,
+              messageThreadId: threadIdCb,
+            });
+            return c.json({ ok: true, handled: "fx_menu" });
+          }
+          const preset = FX_PRESETS.find((p) => p.id === presetId);
+          if (!preset) return c.json({ ok: true, handled: "fx_unknown" });
+          if (Date.now() - (fxCooldown.get(chatIdCb) || 0) < 4000) {
+            await safeAnswerCallback(cq.id, { text: "⏳ چند ثانیه صبر کن" });
+            return c.json({ ok: true, handled: "fx_cooldown" });
+          }
+          fxCooldown.set(chatIdCb, Date.now());
+          await safeAnswerCallback(cq.id, { text: `${preset.label} در حال ساخت…` });
+          const done = await executeInstantRecolor({
+            chatId: chatIdCb,
+            threadId: threadIdCb,
+            targetFileId: origin.fileId,
+            targetFileName: origin.fileName,
+            emoji: origin.emoji || "✨",
+            mode: "rainbow",
+            fx: preset.style,
+            isGroup: isGroupCb,
+            botUsername: await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => ""),
+            setName: origin.profileSetName || origin.setName,
+            origin,
+            originKey: key,
+          });
+          if (!done.ok) {
+            await sendMessage(env.BOT_TOKEN, chatIdCb, "⚠️ این افکت روی این استیکر ممکن نشد.", undefined, fetchImpl, {
+              messageThreadId: threadIdCb,
+            });
+          }
+          return c.json({ ok: true, handled: "fx_applied" });
+        }
+
         if (data.startsWith("rep:")) {
           const origin =
             stickerOriginsByKey.get(data.slice(4)) ||
@@ -2519,7 +2580,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
-      const fx = /^\/(rainbow|disco|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+      const fx = /^\/(rainbow|disco|pulse|fx|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
       if (fx) {
         const fxName = fx[1].toLowerCase();
         const mood = (fx[3] || "").trim();
@@ -2548,12 +2609,21 @@ export function createApp(options: CreateAppOptions = {}) {
             "fx_usage"
           );
         }
+        if (fxName === "fx") {
+          await sendMessage(env.BOT_TOKEN, chatId, FX_MENU_TEXT, fxMenuKeyboard(resolved.originKey), fetchImpl, {
+            replyToMessageId: target.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "fx_menu" });
+        }
         const lastRun = fxCooldown.get(chatId) || 0;
         if (Date.now() - lastRun < 6000) return c.json({ ok: true, handled: "fx_cooldown" });
         if (fxCooldown.size > 500) fxCooldown.clear();
         fxCooldown.set(chatId, Date.now());
 
-        let styles: FxStyle[] = [{ disco: fxName === "disco" }];
+        let styles: FxStyle[] = [{ disco: fxName === "disco", pulse: fxName === "pulse" }];
+        // AI palettes and three recolors take a while; show that something is happening.
+        if (fxName === "vibe") await sendChatAction(env.BOT_TOKEN, chatId, "typing", fetchImpl, threadId);
         if (fxName === "vibe") {
           const palettes = await askVibePalettes(env, mood, fetchImpl);
           if (!palettes.length) {
@@ -2578,7 +2648,12 @@ export function createApp(options: CreateAppOptions = {}) {
             origin: resolved.origin,
             originKey: resolved.originKey,
           });
-          if (!done.ok) return say("⚠️ رنگ‌آمیزی این استیکر ممکن نشد.", "fx_failed");
+          if (!done.ok) {
+            return say(
+              done.reason === "too_large" ? "⚠️ این استیکر برای افکت متحرک زیادی سنگینه؛ /vibe رو امتحان کن." : "⚠️ رنگ‌آمیزی این استیکر ممکن نشد.",
+              "fx_failed"
+            );
+          }
         }
         if (fxName === "vibe") {
           const lines = styles.map(({ palette: p }, i) => `${i + 1}. <b>${escapeHtml(p!.name)}</b>  <code>${p!.body}</code> <code>${p!.accent}</code>`);

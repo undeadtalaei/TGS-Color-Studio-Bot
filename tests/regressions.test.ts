@@ -115,7 +115,7 @@ describe("locked face colors", () => {
 
 describe("beak colors", () => {
   it("recolors the outline and inside of the beak together with the beak", () => {
-    const inputs = ["#FF5D1F", "#CF3502", "#7D0909"];
+    const inputs = ["#FF5D1F", "#CF3502", "#7D0909", "#FF9D6B"];
     const shapes = inputs.map((hex) => ({
       ty: "fl",
       c: { k: [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255).concat(1) },

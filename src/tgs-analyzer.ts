@@ -712,7 +712,15 @@ function withBeakFamily(
   };
   return (hex) => {
     const rgb = hexToRgb(hex);
-    if (!family.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 12)) return mapper(hex);
+    const listed = family.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 12);
+    // A shine line missing from the profile: an unlisted, lighter tint of the beak's own hue.
+    const glint =
+      !parts.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 28) &&
+      !isWhiteTone(hex) &&
+      hueDistanceDeg(hslOf(hex).h, hslOf(beak.hex).h) <= 18 &&
+      hslOf(hex).s >= 40 &&
+      hslOf(hex).l >= hslOf(beak.hex).l + 8;
+    if (!listed && !glint) return mapper(hex);
     const nextBeak = mapper(normalizeHex(beak.hex));
     if (!nextBeak || nextBeak === normalizeHex(beak.hex)) return null;
     const next = hslOf(nextBeak);

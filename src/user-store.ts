@@ -119,7 +119,7 @@ export class UserWorkspaceManager {
     const result = await this.mutate(env, userId, (current) => ({
       ...current, stats: { ...current.stats, saved: current.stats.saved + 1 },
       savedPalettes: [saved, ...current.savedPalettes].slice(0, 30),
-      history: [...current.history, { kind: "saved", label: saved.name, at: Date.now() }].slice(-40),
+      history: [...current.history, { kind: "saved" as const, label: saved.name, at: Date.now() }].slice(-40),
     }), fetchImpl);
     return { ...result, saved };
   }

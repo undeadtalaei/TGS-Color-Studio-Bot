@@ -133,7 +133,7 @@ export class PublishJobManager {
     store: PublishJobStore,
     sha: string | null,
     message: string
-  ): Promise<true | number> {
+  ): Promise<boolean | number> {
     if (!env.GITHUB_TOKEN) return false;
     const repo = (env.GITHUB_REPO || DEFAULT_REPO).trim();
     const branch = (env.GITHUB_BRANCH || DEFAULT_BRANCH).trim();

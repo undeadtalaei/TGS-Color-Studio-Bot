@@ -9,8 +9,11 @@ type Part = { hex: string; role: string; label?: string };
 const toHex = (c: number[]) =>
   "#" + c.slice(0, 3).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
 
-const dist = (a: string, b: string) =>
-  Math.hypot(...[1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)));
+const parseHex255 = (hex: string): [number, number, number] => [
+  parseInt(hex.slice(1, 3), 16) || 0,
+  parseInt(hex.slice(3, 5), 16) || 0,
+  parseInt(hex.slice(5, 7), 16) || 0,
+];
 
 /** Rotates the hue of an RGB color (0..1 channels), keeping lightness and saturation. */
 function rotate([r, g, b]: number[], degrees: number): number[] {
@@ -70,21 +73,43 @@ export function makeRainbowLottie(
   const locked = lockedToneChecker(parts);
   let mutations = 0;
 
+  const parsedParts = parts.map((p) => {
+    const [r, g, b] = parseHex255(p.hex);
+    const label = p.label || "";
+    return {
+      ...p,
+      r,
+      g,
+      b,
+      isProtectedNonBeak: p.role === "protected" && !/نوک|beak/i.test(label),
+      isFace: isFaceLabel(label),
+      isOutline: p.role === "stroke" || /خط دور|دورخط/.test(label),
+    };
+  });
+
+  const findPart = (rgb: number[]) => {
+    const r = Math.round(Math.min(1, Math.max(0, rgb[0] ?? 0)) * 255);
+    const g = Math.round(Math.min(1, Math.max(0, rgb[1] ?? 0)) * 255);
+    const b = Math.round(Math.min(1, Math.max(0, rgb[2] ?? 0)) * 255);
+    for (const p of parsedParts) {
+      const dr = p.r - r;
+      const dg = p.g - g;
+      const db = p.b - b;
+      if (dr * dr + dg * dg + db * db <= 144) return p;
+    }
+    return undefined;
+  };
+
   const keeps = (rgb: number[]): boolean => {
     const hex = toHex(rgb);
-    const part = parts.find((p) => dist(p.hex, hex) <= 12);
-    const grey = Math.max(...rgb.slice(0, 3)) - Math.min(...rgb.slice(0, 3)) < 0.12;
-    return (
-      grey ||
-      locked(hex) ||
-      (part?.role === "protected" && !/نوک|beak/i.test(part.label || "")) ||
-      isFaceLabel(part?.label)
-    );
+    const part = findPart(rgb);
+    const grey = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]) < 0.12;
+    return grey || locked(hex) || Boolean(part?.isProtectedNonBeak) || Boolean(part?.isFace);
   };
   const unit = (v: number[]) => (Math.max(...v.slice(0, 3)) > 1 ? v.map((x, i) => (i < 3 ? x / 255 : x)) : v);
-  const span = end - start;
-  const body = parts.find((p) => p.role === "body" && !isFaceLabel(p.label));
-  const baseHue = body ? hueOf([1, 3, 5].map((i) => parseInt(body.hex.slice(i, i + 2), 16) / 255)) : 0;
+  const span = end > start ? end - start : 180;
+  const body = parsedParts.find((p) => p.role === "body" && !p.isFace);
+  const baseHue = body ? hueOf([body.r / 255, body.g / 255, body.b / 255]) : 0;
   const offsets = compOffsets(out);
   let offset = 0; // start time of the composition being visited
   const spin = (rgb: number[], t: number) => rotate(rgb, baseHue + (360 * (t + offset - start)) / span - hueOf(rgb));
@@ -108,7 +133,7 @@ export function makeRainbowLottie(
       const from = source[i].s || source[i - 1]?.e || source[i - 1]?.s || [];
       const next = source[i + 1];
       const to = source[i].e || next?.s;
-      if (!next || !to || source[i].h === 1 || t <= source[i].t) return from;
+      if (!next || !to || source[i].h === 1 || t <= source[i].t || next.t <= source[i].t) return from;
       const mix = (t - source[i].t) / (next.t - source[i].t);
       return from.map((v, j) => v + ((to[j] ?? v) - v) * mix);
     };
@@ -129,11 +154,19 @@ export function makeRainbowLottie(
   // Outlines stay visibly darker than the body, even when their original lightness is about the same.
   const lightness = (c: number[]) => (Math.max(...c.slice(0, 3)) + Math.min(...c.slice(0, 3))) / 2;
   const bodyLightness = body
-    ? lightness([1, 3, 5].map((i) => parseInt(body.hex.slice(i, i + 2), 16) / 255))
+    ? lightness([body.r / 255, body.g / 255, body.b / 255])
     : 0.55;
+  const paletteTargets = style.palette
+    ? {
+        body: parseHex255(style.palette.body).map((v) => v / 255),
+        outline: parseHex255(style.palette.outline).map((v) => v / 255),
+        accent: parseHex255(style.palette.accent).map((v) => v / 255),
+        light: parseHex255(style.palette.light).map((v) => v / 255),
+      }
+    : null;
   const paint = (rgb: number[], t: number, isStroke: boolean): number[] => {
-    const part = parts.find((p) => dist(p.hex, toHex(rgb)) <= 12);
-    const outline = part?.role === "stroke" || /خط دور|دورخط/.test(part?.label || "") || (isStroke && part?.role !== "body");
+    const part = findPart(rgb);
+    const outline = Boolean(part?.isOutline) || (isStroke && part?.role !== "body");
     const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;
     if (style.palette) return fromPalette(rgb, part?.role, outline);
     if (style.pulse) {
@@ -148,9 +181,8 @@ export function makeRainbowLottie(
 
   // Palette mode: the role picks the color, the original shade relative to the body keeps the depth.
   const fromPalette = (rgb: number[], role: string | undefined, outline: boolean): number[] => {
-    const p = style.palette!;
-    const hex = outline ? p.outline : role === "accent" ? p.accent : role === "highlight" ? p.light : p.body;
-    const target = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const pt = paletteTargets!;
+    const target = outline ? pt.outline : role === "accent" ? pt.accent : role === "highlight" ? pt.light : pt.body;
     if (outline || role === "accent" || role === "highlight") return target;
     const shift = Math.max(-0.22, Math.min(0.22, lightness(rgb) - bodyLightness));
     return target.map((v) => Math.round(Math.min(1, Math.max(0, v + shift)) * 1000) / 1000);
@@ -228,20 +260,58 @@ const BUILTIN_VIBES: Array<[RegExp, VibePalette[]]> = [
 
 const builtinVibe = (mood: string): VibePalette[] => BUILTIN_VIBES.find(([re]) => re.test(mood))?.[1] || [];
 
-/** Reads AI output defensively: only complete palettes with valid HEX colors are used. */
-function parsePalettes(text?: string): VibePalette[] {
-  const json = /\[[\s\S]*\]/.exec(text || "")?.[0];
-  if (!json) return [];
-  try {
-    const isHex = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
-    return (JSON.parse(json) as Array<Partial<VibePalette>>)
-      .filter((p) => p && isHex(p.body) && isHex(p.outline) && isHex(p.accent) && isHex(p.light))
-      .slice(0, 3)
-      .map((p) => palette(String(p.name || "وایب").slice(0, 32), p.body!, p.outline!, p.accent!, p.light!));
-  } catch {
-    return [];
+function extractJsonArrayCandidates(raw: string): string[] {
+  const candidates: string[] = [];
+  const fenced = (raw || "").match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) candidates.push(fenced[1].trim());
+  const text = raw || "";
+  for (let start = text.indexOf("["); start >= 0; start = text.indexOf("[", start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === "[") depth++;
+        else if (ch === "]") {
+          depth--;
+          if (depth === 0) {
+            candidates.push(text.slice(start, i + 1));
+            break;
+          }
+        }
+      }
+    }
   }
+  return candidates;
 }
+
+/** Reads AI output defensively: only complete palettes with valid HEX colors are used. */
+function parsePalettes(raw?: string | Array<{ type?: string; text?: string }>): VibePalette[] {
+  const text = Array.isArray(raw) ? raw.map((c) => c?.text || "").join("") : String(raw || "");
+  const isHex = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+  for (const candidate of extractJsonArrayCandidates(text)) {
+    try {
+      const parsed = JSON.parse(candidate.replace(/,\s*([}\]])/g, "$1"));
+      if (!Array.isArray(parsed)) continue;
+      const valid = (parsed as Array<Partial<VibePalette>>)
+        .filter((p) => p && isHex(p.body) && isHex(p.outline) && isHex(p.accent) && isHex(p.light))
+        .slice(0, 3)
+        .map((p) => palette(String(p.name || "وایب").slice(0, 32), p.body!, p.outline!, p.accent!, p.light!));
+      if (valid.length) return valid;
+    } catch {
+      // Try next balanced candidate
+    }
+  }
+  return [];
+}
+
+const vibeQuotaCooldown = new Map<string, number>();
 
 /** Three art-directed palettes for a described mood; empty when neither AI nor a built-in matches. */
 export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: FetchLike): Promise<VibePalette[]> {
@@ -253,42 +323,91 @@ export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: Fetc
     'Reply ONLY with a JSON array: [{"name":"","body":"#RRGGBB","outline":"#RRGGBB","accent":"#RRGGBB","light":"#RRGGBB"}]',
   ].join("\n");
   const deadline = Date.now() + 15000;
-  const post = async (url: string, headers: Record<string, string>, body: unknown): Promise<any> => {
-    const left = deadline - Date.now();
+  const post = async (
+    url: string,
+    headers: Record<string, string>,
+    body: unknown,
+    cooldownId: string,
+    capDeadline: number
+  ): Promise<any> => {
+    const now = Date.now();
+    if ((vibeQuotaCooldown.get(cooldownId) || 0) > now) return null;
+    const left = capDeadline - now;
     if (left < 1500) return null;
     try {
       const res = await fetchImpl(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(Math.min(7000, left)),
+        signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(Math.min(7000, left))
+          : undefined,
       });
+      if (res.status === 429) {
+        if (vibeQuotaCooldown.size > 64) vibeQuotaCooldown.clear();
+        vibeQuotaCooldown.set(cooldownId, Date.now() + 5 * 60_000);
+        return null;
+      }
       return res.ok ? await res.json() : null;
     } catch {
       return null;
     }
   };
 
-  for (const key of collectGeminiApiKeys(env).slice(0, 2)) {
-    for (const model of ["gemini-3.5-flash-lite", "gemini-helium"]) {
-      const data = await post(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        { "x-goog-api-key": key },
-        { contents: [{ parts: [{ text: prompt }] }] }
-      );
-      const found = parsePalettes(data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join(""));
-      if (found.length) return found;
+  const providerOrder = (env.AI_PROVIDER_ORDER || "gemini,openrouter")
+    .toLowerCase()
+    .split(/[,\s]+/)
+    .filter(Boolean);
+  const allowGemini = providerOrder.includes("gemini");
+  const allowOpenRouter = providerOrder.includes("openrouter");
+  const geminiKeys = allowGemini ? collectGeminiApiKeys(env).slice(0, 2) : [];
+  const orKey = allowOpenRouter ? (env.OPENROUTER_API_KEY || "").trim() : "";
+
+  const tryGemini = async (cap: number): Promise<VibePalette[]> => {
+    for (const key of geminiKeys) {
+      for (const model of ["gemini-3.5-flash-lite", "gemini-helium"]) {
+        if (cap - Date.now() < 1500) return [];
+        const data = await post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          { "x-goog-api-key": key },
+          { contents: [{ parts: [{ text: prompt }] }] },
+          `g:${key.slice(-6)}:${model}`,
+          cap
+        );
+        const found = parsePalettes(data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join(""));
+        if (found.length) return found;
+      }
     }
+    return [];
+  };
+
+  const tryOpenRouter = async (cap: number): Promise<VibePalette[]> => {
+    if (!orKey) return [];
+    const data = await post(
+      "https://openrouter.ai/api/v1/chat/completions",
+      { Authorization: `Bearer ${orKey}`, "X-Title": "TGS Color Studio" },
+      { model: "openrouter/free", messages: [{ role: "user", content: prompt }] },
+      `or:${orKey.slice(-6)}:free`,
+      cap
+    );
+    return parsePalettes(data?.choices?.[0]?.message?.content);
+  };
+
+  if (providerOrder[0] === "openrouter" && orKey) {
+    const orFirstCap = geminiKeys.length > 0 ? deadline - 6000 : deadline;
+    const orFound = await tryOpenRouter(orFirstCap);
+    if (orFound.length) return orFound;
+    const gemFound = await tryGemini(deadline);
+    if (gemFound.length) return gemFound;
+  } else {
+    const gemCap = orKey ? deadline - 5000 : deadline;
+    const gemFound = await tryGemini(gemCap);
+    if (gemFound.length) return gemFound;
+    const orFound = await tryOpenRouter(deadline);
+    if (orFound.length) return orFound;
   }
-  const orKey = (env.OPENROUTER_API_KEY || "").trim();
-  if (!orKey) return builtinVibe(mood);
-  const data = await post(
-    "https://openrouter.ai/api/v1/chat/completions",
-    { Authorization: `Bearer ${orKey}` },
-    { model: "openrouter/free", messages: [{ role: "user", content: prompt }] }
-  );
-  const found = parsePalettes(data?.choices?.[0]?.message?.content);
-  return found.length ? found : builtinVibe(mood);
+
+  return builtinVibe(mood);
 }
 
 /** One-tap effects shown in the FX menu; none of them needs AI. */

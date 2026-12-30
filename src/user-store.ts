@@ -1,6 +1,7 @@
 import type { AppEnv } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
 import { openJson, sealJson } from "./private-store.js";
+import { fromBase64Utf8, GITHUB_STORE_TIMEOUT_MS, toBase64Utf8, withTimeoutSignal } from "./store-utils.js";
 
 export type WorkspacePalette = { name: string; body: string; outline: string; accent: string; light: string };
 export type SavedWorkspacePalette = { id: string; name: string; palette: WorkspacePalette; createdAt: number };
@@ -33,17 +34,7 @@ function normalizeWorkspace(raw: unknown, userId: number): UserWorkspace {
     history: (Array.isArray(value.history) ? value.history : []).filter((h) => h && typeof h.label === "string").slice(-40) as UserWorkspace["history"],
   };
 }
-function toBase64Utf8(value: string): string {
-  const bytes = new TextEncoder().encode(value); let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-function fromBase64Utf8(value: string): string {
-  const binary = atob(String(value || "").replace(/\s+/g, ""));
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
+
 function emptyStore(): WorkspaceStore { return { version: 1, updatedAt: Date.now(), users: {} }; }
 
 export class UserWorkspaceManager {
@@ -60,6 +51,7 @@ export class UserWorkspaceManager {
     try {
       const response = await fetchImpl(GH_API + "/repos/" + repo + "/contents/" + STORE_PATH + "?ref=" + encodeURIComponent(branch), {
         headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json", "User-Agent": "tgs-color-studio-bot" },
+        signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
       });
       if (response.status === 404) { const store = this.cache || emptyStore(); this.cache = store; this.cacheLoadedAt = now; this.lastSha = null; return { store, sha: null }; }
       if (!response.ok) throw new Error("Workspace read failed (" + response.status + ")");
@@ -79,7 +71,7 @@ export class UserWorkspaceManager {
     const body: Record<string, unknown> = { message: "feat(bot): update encrypted personal studio workspace", content: toBase64Utf8(await sealJson(store, env.BOT_TOKEN)), branch };
     if (sha) body.sha = sha;
     const response = await fetchImpl(GH_API + "/repos/" + repo + "/contents/" + STORE_PATH, {
-      method: "PUT", headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "tgs-color-studio-bot" }, body: JSON.stringify(body),
+      method: "PUT", headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "tgs-color-studio-bot" }, body: JSON.stringify(body), signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
     });
     if (!response.ok) return response.status;
     const saved = await response.json().catch(() => null) as { content?: { sha?: string } } | null;

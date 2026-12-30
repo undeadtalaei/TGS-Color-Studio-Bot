@@ -1,25 +1,36 @@
 import type { AppEnv, GlobalTemplate, GlobalTemplatesCatalog } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
+import { fromBase64Utf8, GITHUB_STORE_TIMEOUT_MS, toBase64Utf8, withTimeoutSignal } from "./store-utils.js";
 
 const DEFAULT_GITHUB_REPO = "undeadtalaei/TGS-Color-Studio";
 const DEFAULT_GITHUB_BRANCH = "main";
 const CATALOG_PATH = "assets/global-templates.json";
 const GH_API_BASE = "https://api.github.com";
 const GH_RAW_BASE = "https://raw.githubusercontent.com";
+const CATALOG_CACHE_TTL_MS = 25_000;
 
-function toBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+interface CachedGlobalCatalog {
+  catalog: GlobalTemplatesCatalog;
+  sha: string | null;
+  loadedAt: number;
 }
 
-function fromBase64Utf8(b64: string): string {
-  const clean = String(b64 || "").replace(/\s+/g, "");
-  const bin = atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+// Scoped per fetch implementation so unit tests with isolated mocks never share cache state.
+const globalCatalogCacheByFetch = new WeakMap<FetchLike, Map<string, CachedGlobalCatalog>>();
+
+function getFetchCache(fetchImpl: FetchLike): Map<string, CachedGlobalCatalog> {
+  let map = globalCatalogCacheByFetch.get(fetchImpl);
+  if (!map) {
+    map = new Map<string, CachedGlobalCatalog>();
+    globalCatalogCacheByFetch.set(fetchImpl, map);
+  }
+  return map;
+}
+
+function catalogCacheKey(env: AppEnv): string {
+  const repo = (env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+  const branch = (env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim();
+  return `${repo}::${branch}::${env.GITHUB_TOKEN ? "auth" : "raw"}`;
 }
 
 export function parseAdminIds(raw?: string): Set<number> {
@@ -69,8 +80,19 @@ function normalizeCatalog(raw: unknown): GlobalTemplatesCatalog {
 
 export async function readGlobalCatalog(
   env: AppEnv,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  force = false
 ): Promise<{ catalog: GlobalTemplatesCatalog; sha: string | null }> {
+  const cache = getFetchCache(fetchImpl);
+  const key = catalogCacheKey(env);
+  const now = Date.now();
+  if (!force) {
+    const hit = cache.get(key);
+    if (hit && now - hit.loadedAt < CATALOG_CACHE_TTL_MS) {
+      return { catalog: hit.catalog, sha: hit.sha };
+    }
+  }
+
   const repo = (env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
   const branch = (env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim();
 
@@ -83,28 +105,37 @@ export async function readGlobalCatalog(
         Accept: "application/vnd.github+json",
         "User-Agent": "tgs-color-studio-bot",
       },
+      signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
     });
     if (res.status === 404) {
-      return { catalog: emptyCatalog(), sha: null };
+      const result = { catalog: emptyCatalog(), sha: null };
+      cache.set(key, { ...result, loadedAt: now });
+      return result;
     }
     if (!res.ok) {
       throw new Error(`GitHub read failed (HTTP ${res.status})`);
     }
     const data = (await res.json()) as { content?: string; sha?: string };
     const decoded = data.content ? JSON.parse(fromBase64Utf8(data.content)) : emptyCatalog();
-    return { catalog: normalizeCatalog(decoded), sha: data.sha || null };
+    const result = { catalog: normalizeCatalog(decoded), sha: data.sha || null };
+    cache.set(key, { ...result, loadedAt: now });
+    return result;
   }
 
-  const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${CATALOG_PATH}?t=${Math.floor(Date.now() / 15000)}`;
-  const res = await fetchImpl(rawUrl, { method: "GET" });
+  const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${CATALOG_PATH}?t=${Math.floor(now / 15000)}`;
+  const res = await fetchImpl(rawUrl, { method: "GET", signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS) });
   if (res.status === 404) {
-    return { catalog: emptyCatalog(), sha: null };
+    const result = { catalog: emptyCatalog(), sha: null };
+    cache.set(key, { ...result, loadedAt: now });
+    return result;
   }
   if (!res.ok) {
     throw new Error(`Global templates fetch failed (HTTP ${res.status})`);
   }
   const parsed = await res.json().catch(() => emptyCatalog());
-  return { catalog: normalizeCatalog(parsed), sha: null };
+  const result = { catalog: normalizeCatalog(parsed), sha: null };
+  cache.set(key, { ...result, loadedAt: now });
+  return result;
 }
 
 async function writeGlobalCatalog(
@@ -113,7 +144,7 @@ async function writeGlobalCatalog(
   sha: string | null,
   commitMessage: string,
   fetchImpl: FetchLike = fetch
-): Promise<GlobalTemplatesCatalog> {
+): Promise<{ ok: true; catalog: GlobalTemplatesCatalog } | { ok: false; conflict: boolean; error: string }> {
   if (!env.GITHUB_TOKEN) {
     throw new Error("GITHUB_TOKEN در تنظیمات Vercel ثبت نشده است (برای ذخیره دائمی قالب‌های جهانی لازم است)");
   }
@@ -142,20 +173,34 @@ async function writeGlobalCatalog(
       "User-Agent": "tgs-color-studio-bot",
     },
     body: JSON.stringify(body),
+    signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`GitHub save failed (HTTP ${res.status}): ${errText.slice(0, 140)}`);
+    return {
+      ok: false,
+      conflict: res.status === 409 || res.status === 422,
+      error: `GitHub save failed (HTTP ${res.status}): ${errText.slice(0, 140)}`,
+    };
   }
-  return nextCatalog;
+  const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;
+  const cache = getFetchCache(fetchImpl);
+  const key = catalogCacheKey(env);
+  if (saved?.content?.sha) {
+    cache.set(key, { catalog: nextCatalog, sha: saved.content.sha, loadedAt: Date.now() });
+  } else {
+    cache.delete(key);
+  }
+  return { ok: true, catalog: nextCatalog };
 }
 
 export async function upsertGlobalTemplate(
   env: AppEnv,
   template: GlobalTemplate,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  attempt = 0
 ): Promise<{ template: GlobalTemplate; catalog: GlobalTemplatesCatalog }> {
-  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl);
+  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl, true);
   const normKey = `${template.group.trim().toLowerCase()}::${template.name.trim().toLowerCase()}`;
   const existingIdx = catalog.templates.findIndex(
     (t) => t.id === template.id || `${t.group.trim().toLowerCase()}::${t.name.trim().toLowerCase()}` === normKey
@@ -180,15 +225,22 @@ export async function upsertGlobalTemplate(
     `chore(templates): publish global template "${saved.name}"`,
     fetchImpl
   );
-  return { template: saved, catalog: written };
+  if (!written.ok) {
+    if (written.conflict && attempt < 2) {
+      return upsertGlobalTemplate(env, template, fetchImpl, attempt + 1);
+    }
+    throw new Error(written.error);
+  }
+  return { template: saved, catalog: written.catalog };
 }
 
 export async function deleteGlobalTemplate(
   env: AppEnv,
   templateId: string,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  attempt = 0
 ): Promise<{ removed: GlobalTemplate | null; catalog: GlobalTemplatesCatalog }> {
-  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl);
+  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl, true);
   const idx = catalog.templates.findIndex((t) => t.id === templateId);
   if (idx < 0) {
     return { removed: null, catalog };
@@ -202,16 +254,23 @@ export async function deleteGlobalTemplate(
     `chore(templates): remove global template "${removed.name}"`,
     fetchImpl
   );
-  return { removed, catalog: written };
+  if (!written.ok) {
+    if (written.conflict && attempt < 2) {
+      return deleteGlobalTemplate(env, templateId, fetchImpl, attempt + 1);
+    }
+    throw new Error(written.error);
+  }
+  return { removed, catalog: written.catalog };
 }
 
 export async function upsertGlobalTemplatesBatch(
   env: AppEnv,
   incoming: GlobalTemplate[],
   commitMessage: string,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  attempt = 0
 ): Promise<{ saved: GlobalTemplate[]; catalog: GlobalTemplatesCatalog }> {
-  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl);
+  const { catalog, sha } = await readGlobalCatalog(env, fetchImpl, true);
   const now = Date.now();
   const nextList = [...catalog.templates];
   const saved: GlobalTemplate[] = [];
@@ -248,5 +307,11 @@ export async function upsertGlobalTemplatesBatch(
     commitMessage,
     fetchImpl
   );
-  return { saved, catalog: written };
+  if (!written.ok) {
+    if (written.conflict && attempt < 2) {
+      return upsertGlobalTemplatesBatch(env, incoming, commitMessage, fetchImpl, attempt + 1);
+    }
+    throw new Error(written.error);
+  }
+  return { saved, catalog: written.catalog };
 }

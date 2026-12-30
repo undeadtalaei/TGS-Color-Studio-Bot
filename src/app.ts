@@ -64,6 +64,7 @@ import {
 import {
   deleteGlobalTemplate,
   isAdminUser,
+  parseAdminIds,
   readGlobalCatalog,
   resolveTemplatePack,
   upsertGlobalTemplate,
@@ -153,15 +154,23 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
   };
 }
 
+function normalizeOriginEntry(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed || trimmed === "*") return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 function resolveCorsOrigin(requestOrigin: string | undefined, allowedRaw: string): string {
   const list = allowedRaw
     .split(",")
-    .map((s) => s.trim())
+    .map(normalizeOriginEntry)
     .filter(Boolean);
   if (list.includes("*")) return "*";
-  if (requestOrigin && list.includes(requestOrigin)) return requestOrigin;
-  if (requestOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestOrigin)) {
-    return requestOrigin;
+  const reqNorm = requestOrigin ? requestOrigin.trim().replace(/\/+$/, "") : "";
+  if (reqNorm && list.includes(reqNorm)) return reqNorm;
+  if (reqNorm && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqNorm)) {
+    return reqNorm;
   }
   return list[0] || DEFAULT_ORIGIN;
 }
@@ -457,10 +466,7 @@ export function createApp(options: CreateAppOptions = {}) {
         await setMyCommands(env.BOT_TOKEN, DEFAULT_BOT_COMMANDS, undefined, fetchImpl);
         await setMyCommands(env.BOT_TOKEN, DEFAULT_BOT_COMMANDS, { type: "all_private_chats" }, fetchImpl).catch(() => {});
         await setMyCommands(env.BOT_TOKEN, GROUP_BOT_COMMANDS, { type: "all_group_chats" }, fetchImpl).catch(() => {});
-        const adminIds = (env.ADMIN_IDS || "")
-          .split(",")
-          .map((s) => Number(s.trim()))
-          .filter((n) => Number.isFinite(n) && n > 0);
+        const adminIds = Array.from(parseAdminIds(env.ADMIN_IDS));
         for (const adminChatId of adminIds) {
           await setMyCommands(
             env.BOT_TOKEN,
@@ -521,11 +527,13 @@ export function createApp(options: CreateAppOptions = {}) {
     const safeAnswerCallback = async (
       callbackQueryId: string,
       opts?: { text?: string; showAlert?: boolean }
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       try {
         await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId, ...opts }, fetchImpl);
+        return true;
       } catch {
         // Non-fatal if Telegram already expired or answered the callback query
+        return false;
       }
     };
 
@@ -603,14 +611,17 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       let outLottie: Record<string, unknown>;
+      let precompressedBytes: Uint8Array | null = null;
       let labelUsed = "تصادفی";
 
       if (params.mode === "rainbow") {
         outLottie = makeRainbowLottie(lottie, learnedProfile?.parts, params.fx).lottie;
         // Telegram rejects animated stickers above 64 KB, so fall back to fewer keyframes.
-        if ((await compressLottieToTgs(outLottie)).byteLength > 64 * 1024) {
+        precompressedBytes = await compressLottieToTgs(outLottie);
+        if (precompressedBytes.byteLength > 64 * 1024) {
           outLottie = makeRainbowLottie(lottie, learnedProfile?.parts, { ...params.fx, lite: true }).lottie;
-          if ((await compressLottieToTgs(outLottie)).byteLength > 64 * 1024) {
+          precompressedBytes = await compressLottieToTgs(outLottie);
+          if (precompressedBytes.byteLength > 64 * 1024) {
             return { ok: false, reason: "too_large" };
           }
         }
@@ -755,7 +766,7 @@ export function createApp(options: CreateAppOptions = {}) {
         labelUsed = params.isGroup ? stripThemeCharacterPrefix(matched.name, matched.shortLabel) : matched.name;
       }
 
-      const outBytes = await compressLottieToTgs(outLottie);
+      const outBytes = precompressedBytes ?? (await compressLottieToTgs(outLottie));
       const studioUrl = params.isGroup
         ? buildGroupStudioUrl(
             params.botUsername || env.BOT_USERNAME || "",
@@ -839,22 +850,48 @@ export function createApp(options: CreateAppOptions = {}) {
           const idx = maxSamples === 1 ? 0 : Math.round((i * (animated.length - 1)) / (maxSamples - 1));
           indices.add(idx);
         }
-        for (const idx of indices) {
-          const st = animated[idx];
-          try {
-            const meta = await getFileMeta(env.BOT_TOKEN, st.file_id, fetchImpl);
-            if (!meta.file_path) continue;
-            const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
-            if (!res.ok) continue;
-            const bytes = new Uint8Array(await res.arrayBuffer());
-            const lot = await decompressTgsToLottie(bytes);
-            lotties.push(lot);
-            const thumbId = st.thumbnail?.file_id || st.thumb?.file_id;
-            if (thumbId && thumbImages.length < 3) {
-              await tryFetchThumb(thumbId);
+        const fetchedSamples = await Promise.all(
+          Array.from(indices).map(async (idx) => {
+            const st = animated[idx];
+            try {
+              const meta = await getFileMeta(env.BOT_TOKEN, st.file_id, fetchImpl);
+              if (!meta.file_path) return null;
+              const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+              if (!res.ok) return null;
+              const bytes = new Uint8Array(await res.arrayBuffer());
+              const lot = await decompressTgsToLottie(bytes);
+              let thumb: VisionImageInput | null = null;
+              const thumbId = st.thumbnail?.file_id || st.thumb?.file_id;
+              if (thumbId) {
+                try {
+                  const tm = await getFileMeta(env.BOT_TOKEN, thumbId, fetchImpl);
+                  if (tm.file_path) {
+                    const tr = await fetchTelegramFileStream(env.BOT_TOKEN, tm.file_path, fetchImpl);
+                    if (tr.ok) {
+                      const tBytes = new Uint8Array(await tr.arrayBuffer());
+                      if (tBytes.byteLength >= 32 && tBytes.byteLength <= 1024 * 1024) {
+                        thumb = {
+                          mimeType: guessImageMimeType(tm.file_path, tr.headers.get("content-type")),
+                          base64: bytesToBase64(tBytes),
+                        };
+                      }
+                    }
+                  }
+                } catch {
+                  // Non-fatal thumbnail error
+                }
+              }
+              return { lot, thumb };
+            } catch {
+              return null;
             }
-          } catch {
-            // Skip unreadable individual sticker
+          })
+        );
+        for (const item of fetchedSamples) {
+          if (!item) continue;
+          lotties.push(item.lot);
+          if (item.thumb && thumbImages.length < 3) {
+            thumbImages.push(item.thumb);
           }
         }
       } else if (params.singleFileId) {
@@ -1059,7 +1096,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return { ok: true, handled: "ai_unknown_pack", set_name: origin.setName || null, can_analyze: canAnalyze };
     };
 
-    const handlePaletteCommand = async (params: { chatId: number; threadId?: number; msg: TelegramMessage; arg: string; senderId: number; isGroup: boolean; botUsername: string; assistant: boolean }) => {
+    const handlePaletteCommand = async (params: { chatId: number; threadId?: number; msg: TelegramMessage; arg: string; senderId: number; isGroup: boolean; botUsername: string; assistant: boolean; senderIsAnonymousAdmin?: boolean }) => {
       const targetMsg = extractTgsFileFromMessage(params.msg.reply_to_message) ? params.msg.reply_to_message! : extractTgsFileFromMessage(params.msg) ? params.msg : null;
       const prompt = params.arg.trim().slice(0, 200);
       if (!targetMsg || !prompt) {
@@ -1070,7 +1107,7 @@ export function createApp(options: CreateAppOptions = {}) {
       if (params.isGroup) {
         const settings = await groupStore.getSettings(env, params.chatId, params.msg.chat.title, fetchImpl);
         if (!settings.enabled) return { ok: true, ignored: "group_disabled" };
-        if (settings.aiAdminsOnly !== false && !(await isGroupAdmin(env, params.chatId, params.senderId))) {
+        if (settings.aiAdminsOnly !== false && !params.senderIsAnonymousAdmin && !(await isGroupAdmin(env, params.chatId, params.senderId))) {
           await sendMessage(env.BOT_TOKEN, params.chatId, "🛡 ساخت تم با AI در این گروه فقط برای ادمین‌ها فعال است.", undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId });
           return { ok: true, handled: "palette_ai_forbidden" };
         }
@@ -1891,6 +1928,17 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
         if (data.startsWith("fx:") || data.startsWith("fxr:")) {
+          if (isGroupCb) {
+            const gSettings = await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl);
+            if (!gSettings.enabled) {
+              await safeAnswerCallback(cq.id, { text: "⛔️ ربات توسط ادمین در این گروه غیرفعال شده است", showAlert: true });
+              return c.json({ ok: true, handled: "group_disabled" });
+            }
+            if (gSettings.adminsOnly && !(await isGroupAdmin(env, chatIdCb, fromId))) {
+              await safeAnswerCallback(cq.id, { text: "🛡 استفاده از ربات در این گروه فقط برای ادمین‌ها باز است", showAlert: true });
+              return c.json({ ok: true, handled: "group_admins_only" });
+            }
+          }
           const [kind, key, presetId] = data.split(":");
           const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
           const origin = stickerOriginsByKey.get(key) || source?.origin;
@@ -1907,11 +1955,15 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "fx_menu" });
           }
           const preset = FX_PRESETS.find((p) => p.id === presetId);
-          if (!preset) return c.json({ ok: true, handled: "fx_unknown" });
+          if (!preset) {
+            await safeAnswerCallback(cq.id, { text: "افکت نامعتبر است.", showAlert: true });
+            return c.json({ ok: true, handled: "fx_unknown" });
+          }
           if (Date.now() - (fxCooldown.get(chatIdCb) || 0) < 4000) {
             await safeAnswerCallback(cq.id, { text: "⏳ چند ثانیه صبر کن" });
             return c.json({ ok: true, handled: "fx_cooldown" });
           }
+          if (fxCooldown.size > 500) fxCooldown.clear();
           fxCooldown.set(chatIdCb, Date.now());
           await safeAnswerCallback(cq.id, { text: `${preset.label} در حال ساخت…` });
           const done = await executeInstantRecolor({
@@ -1940,10 +1992,7 @@ export function createApp(options: CreateAppOptions = {}) {
           const origin =
             stickerOriginsByKey.get(data.slice(4)) ||
             resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message)?.origin;
-          const admins = (env.ADMIN_IDS || "")
-            .split(",")
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isFinite(n) && n > 0);
+          const admins = Array.from(parseAdminIds(env.ADMIN_IDS));
           const reportKey = `${chatIdCb}:${msgIdCb}`;
           const refuse = async (text: string, handled: string) => {
             await safeAnswerCallback(cq.id, { text, showAlert: true });
@@ -1957,7 +2006,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
           const download = async (fileId: string): Promise<Uint8Array> => {
             const meta = await getFileMeta(env.BOT_TOKEN, fileId, fetchImpl);
-            const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path || "", fetchImpl);
+            if (!meta.file_path) throw new Error("missing file_path");
+            const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
             if (!res.ok) throw new Error("download failed");
             return new Uint8Array(await res.arrayBuffer());
           };
@@ -2145,7 +2195,18 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (data.startsWith("lrn:del:")) {
             const profId = data.slice(8).trim();
+            if (profId.toLowerCase() === "pack_utyaduck") {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: "پک پیش‌فرض UtyaDuck قابل حذف نیست", showAlert: true },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "learn_delete_protected", id: profId });
+            }
             const { removed, catalog } = await packStore.deleteProfile(env, profId, fetchImpl);
+            if (removed) {
+              clearVisionCacheForPack(removed.setName);
+            }
             await answerCallbackQuery(
               env.BOT_TOKEN,
               { callbackQueryId: cq.id, text: removed ? `پروفایل «${removed.setName}» حذف شد ✓` : "پروفایل پیدا نشد" },
@@ -2334,11 +2395,13 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (data === "lrn:save") {
             // Recompute fingerprint from current non-protected + core parts before saving
-            draft.profile.fingerprint = draft.profile.parts
+            const coreFp = draft.profile.parts
               .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
               .slice(0, 4)
               .map((p) => p.hex);
+            draft.profile.fingerprint = coreFp.length >= 2 ? coreFp : draft.profile.parts.slice(0, 3).map((p) => p.hex);
             const { profile: saved, persisted } = await packStore.upsertProfile(env, draft.profile, fetchImpl);
+            unmarkPackForgotten(saved.setName);
             await answerCallbackQuery(
               env.BOT_TOKEN,
               { callbackQueryId: cq.id, text: `پک «${saved.setName}» در مغز ربات ذخیره شد 🧠✓` },
@@ -2373,16 +2436,18 @@ export function createApp(options: CreateAppOptions = {}) {
           }
 
           if (data === "lrn:gen") {
-            draft.profile.fingerprint = draft.profile.parts
+            const coreFp = draft.profile.parts
               .filter((p) => p.role === "body" || p.role === "stroke" || p.role === "accent" || p.role === "highlight")
               .slice(0, 4)
               .map((p) => p.hex);
+            draft.profile.fingerprint = coreFp.length >= 2 ? coreFp : draft.profile.parts.slice(0, 3).map((p) => p.hex);
             await answerCallbackQuery(
               env.BOT_TOKEN,
               { callbackQueryId: cq.id, text: "✨ در حال ذخیره آناتومی و ساخت ۱۲ قالب تخصصی..." },
               fetchImpl
             );
             const { profile: savedProf } = await packStore.upsertProfile(env, draft.profile, fetchImpl);
+            unmarkPackForgotten(savedProf.setName);
             const addedBy = cq.from?.username ? `@${cq.from.username}` : String(fromId);
             const specialized = generateSpecializedTemplatesForPack(savedProf, addedBy);
             const { saved: savedTpls } = await upsertGlobalTemplatesBatch(
@@ -2503,10 +2568,12 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (data.startsWith("adm:ask:")) {
             const parts = data.split(":");
-            const absIdx = Number(parts[2] ?? -1);
+            const ref = parts[2] || "";
             const backPage = Math.max(0, Number(parts[3] || 0) || 0);
-            const { catalog } = await readGlobalCatalog(env, fetchImpl);
-            const target = absIdx >= 0 && absIdx < catalog.templates.length ? catalog.templates[absIdx] : null;
+            const { catalog } = await readGlobalCatalog(env, fetchImpl, true);
+            const byId = ref ? catalog.templates.find((t) => t.id === ref) : undefined;
+            const absIdx = /^\d+$/.test(ref) ? Number(ref) : -1;
+            const target = byId || (absIdx >= 0 && absIdx < catalog.templates.length ? catalog.templates[absIdx] : null);
             if (!target) {
               await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "این قالب دیگر وجود ندارد", showAlert: true }, fetchImpl);
               return c.json({ ok: true, handled: "admin_ask_missing" });
@@ -2539,13 +2606,18 @@ export function createApp(options: CreateAppOptions = {}) {
         await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
         return c.json({ ok: true, handled: "callback_noop" });
       } catch (err) {
-        await safeAnswerCallback(
+        const errMsg = err instanceof Error ? err.message : "خطا در پردازش دکمه";
+        const answeredInCatch = await safeAnswerCallback(
           cq.id,
-          { text: err instanceof Error ? err.message.slice(0, 180) : "خطا در پردازش دکمه", showAlert: true }
+          { text: errMsg.slice(0, 180), showAlert: true }
         );
-        // The callback is usually answered already, so also report the failure in the group.
-        if (isGroupCb && chatIdCb) {
-          await sendMessage(env.BOT_TOKEN, chatIdCb, "⚠️ انجام این کار ناموفق بود، دوباره امتحان کن.", undefined, fetchImpl, {
+        // When the callback was already answered earlier (e.g. lrn:gen / lrn:vision / ai:tpl),
+        // also report the failure as a chat message so private & group users never see silent failures.
+        if ((isGroupCb || !answeredInCatch) && chatIdCb) {
+          const textOut = isGroupCb
+            ? "⚠️ انجام این کار ناموفق بود، دوباره امتحان کن."
+            : `⚠️ انجام این کار ناموفق بود: <code>${escapeHtml(errMsg.slice(0, 200))}</code>`;
+          await sendMessage(env.BOT_TOKEN, chatIdCb, textOut, undefined, fetchImpl, {
             messageThreadId: threadIdCb,
           }).catch(() => undefined);
         }
@@ -2693,6 +2765,9 @@ export function createApp(options: CreateAppOptions = {}) {
         if (inGroup) {
           const settings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
           if (!settings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
+          if (settings.adminsOnly && msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
+            return c.json({ ok: true, ignored: "group_admins_only" });
+          }
         }
         const target = extractTgsFileFromMessage(msg.reply_to_message) ? msg.reply_to_message! : null;
         const resolved = resolveStickerOrigin(chatId, target);
@@ -3107,7 +3182,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
 
         if (cmd === "generate" || cmd === "assistant") {
-          const result = await handlePaletteCommand({ chatId, threadId, msg, arg, senderId, isGroup: true, botUsername: resolvedBot, assistant: cmd === "assistant" });
+          const result = await handlePaletteCommand({ chatId, threadId, msg, arg, senderId, isGroup: true, botUsername: resolvedBot, assistant: cmd === "assistant", senderIsAnonymousAdmin: isAnonymousAdmin });
           return c.json(result);
         }
         if (cmd === "studio" || cmd === "mystudio" || cmd === "profile") {
@@ -3677,6 +3752,7 @@ export function createApp(options: CreateAppOptions = {}) {
           fileId: singleFileId,
           fileName: singleFileName,
         });
+        const singleOriginKey = resolveStickerOrigin(chatId, msg)?.originKey;
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
@@ -3689,6 +3765,7 @@ export function createApp(options: CreateAppOptions = {}) {
             primaryLabel: "🎨 باز کردن این استیکر در استودیو",
             primaryUrl: fileUrl,
             hasInstantRecolor: true,
+            originKey: singleOriginKey,
           }),
           fetchImpl,
           { replyToMessageId: msg.message_id }
@@ -3754,7 +3831,8 @@ export function createApp(options: CreateAppOptions = {}) {
       const packNameLow = pack.name.trim().toLowerCase();
       const pvOriginResolved = hasDirectTgsMessage ? resolveStickerOrigin(chatId, msg) : null;
       const pvOriginKey = pvOriginResolved?.originKey;
-      const knownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null);
+      const rawKnownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null);
+      const knownProf = isPackForgotten(pack.name, pvOriginKey) ? null : rawKnownProf;
       let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
       if (hasDirectTgsMessage) {
         const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
@@ -3964,6 +4042,9 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.body(null, 204);
       }
       const upstream = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path, fetchImpl);
+      if (!upstream.ok) {
+        return c.body(null, 204);
+      }
       const bytes = await upstream.arrayBuffer();
       const ct = upstream.headers.get("content-type") || "image/jpeg";
       return new Response(bytes, {
@@ -4358,17 +4439,25 @@ export function createApp(options: CreateAppOptions = {}) {
     let savedProfile = vRes.profile;
     let generatedCount = 0;
     if (body.autoSaveAndGenerate) {
-      const { profile: saved } = await packStore.upsertProfile(env, vRes.profile, fetchImpl);
-      savedProfile = saved;
-      const addedBy = auth.user.username ? `@${auth.user.username}` : String(auth.user.id);
-      const specialized = generateSpecializedTemplatesForPack(saved, addedBy);
-      const { saved: savedTpls } = await upsertGlobalTemplatesBatch(
-        env,
-        specialized,
-        `feat(vision): auto-learn "${saved.setName}" via Vision Color Map & generate ${specialized.length} specialized templates`,
-        fetchImpl
-      );
-      generatedCount = savedTpls.length;
+      try {
+        const { profile: saved } = await packStore.upsertProfile(env, vRes.profile, fetchImpl);
+        unmarkPackForgotten(saved.setName);
+        savedProfile = saved;
+        const addedBy = auth.user.username ? `@${auth.user.username}` : String(auth.user.id);
+        const specialized = generateSpecializedTemplatesForPack(saved, addedBy);
+        const { saved: savedTpls } = await upsertGlobalTemplatesBatch(
+          env,
+          specialized,
+          `feat(vision): auto-learn "${saved.setName}" via Vision Color Map & generate ${specialized.length} specialized templates`,
+          fetchImpl
+        );
+        generatedCount = savedTpls.length;
+      } catch (err) {
+        return c.json(
+          { ok: false, error: err instanceof Error ? err.message : "Failed to save analyzed profile" },
+          502
+        );
+      }
     }
 
     return c.json({

@@ -545,10 +545,8 @@ export async function compressLottieToTgs(lottie: Record<string, unknown>): Prom
     throw new Error("CompressionStream is unavailable in this runtime");
   }
   const cs = new CompressionStream("gzip");
-  const writer = cs.writable.getWriter();
-  await writer.write(jsonBytes as BufferSource);
-  await writer.close();
-  const ab = await new Response(cs.readable).arrayBuffer();
+  const stream = new Blob([jsonBytes as BlobPart]).stream().pipeThrough(cs);
+  const ab = await new Response(stream).arrayBuffer();
   return new Uint8Array(ab);
 }
 
@@ -710,28 +708,36 @@ function withBeakFamily(
     const c = hexToRgb(hex);
     return rgbToHsl(c.r, c.g, c.b);
   };
+  const beakNorm = normalizeHex(beak.hex);
+  const beakHsl = hslOf(beakNorm);
+  const familyRgbs = family.map((p) => hexToRgb(p.hex));
+  const partRgbs = parts.map((p) => hexToRgb(p.hex));
   return (hex) => {
     const rgb = hexToRgb(hex);
-    const listed = family.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 12);
+    const listed = familyRgbs.some((fRgb) => rgbDist(rgb, fRgb) <= 12);
+    let hexHsl: { h: number; s: number; l: number } | null = null;
+    let glint = false;
     // A shine line missing from the profile: an unlisted, lighter tint of the beak's own hue.
-    const glint =
-      !parts.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 28) &&
-      !isWhiteTone(hex) &&
-      hueDistanceDeg(hslOf(hex).h, hslOf(beak.hex).h) <= 18 &&
-      hslOf(hex).s >= 40 &&
-      hslOf(hex).l >= hslOf(beak.hex).l + 8;
+    if (!listed && !isWhiteTone(hex) && !partRgbs.some((pRgb) => rgbDist(rgb, pRgb) <= 28)) {
+      hexHsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+      glint =
+        hueDistanceDeg(hexHsl.h, beakHsl.h) <= 18 &&
+        hexHsl.s >= 40 &&
+        hexHsl.l >= beakHsl.l + 8;
+    }
     if (!listed && !glint) return mapper(hex);
-    const nextBeak = mapper(normalizeHex(beak.hex));
-    if (!nextBeak || nextBeak === normalizeHex(beak.hex)) return null;
+    const nextBeak = mapper(beakNorm);
+    if (!nextBeak || nextBeak === beakNorm) return null;
     const next = hslOf(nextBeak);
-    return hslToHex(next.h, next.s, clamp(next.l + hslOf(hex).l - hslOf(beak.hex).l, 8, 94));
+    const curL = (hexHsl || rgbToHsl(rgb.r, rgb.g, rgb.b)).l;
+    return hslToHex(next.h, next.s, clamp(next.l + curL - beakHsl.l, 8, 94));
   };
 }
 
 /** Every distinct fill/stroke color of a sticker, without changing it. */
 export function listStickerColors(lottie: unknown): string[] {
   const seen = new Set<string>();
-  walkAndMutateLottieColors(structuredClone(lottie) as never, (hex) => {
+  walkAndMutateLottieColors(lottie as Record<string, unknown>, (hex) => {
     seen.add(hex);
     return null;
   });

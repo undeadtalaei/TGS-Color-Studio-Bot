@@ -938,7 +938,9 @@ export function buildAdminListScreen(
 
   const rows: TelegramInlineKeyboardButton[][] = slice.map((t, localIdx) => {
     const absIdx = safePage * perPage + localIdx;
-    return [btnGlass(`🗑 ${t.name}`, { callback_data: `adm:ask:${absIdx}:${safePage}` })];
+    const byId = `adm:ask:${t.id}:${safePage}`;
+    const cb = new TextEncoder().encode(byId).length <= 64 ? byId : `adm:ask:${absIdx}:${safePage}`;
+    return [btnGlass(`🗑 ${t.name}`, { callback_data: cb })];
   });
 
   if (totalPages > 1) {

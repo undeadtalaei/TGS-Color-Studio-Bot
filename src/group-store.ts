@@ -2,6 +2,7 @@ import type { AppEnv, GroupSettings, GroupSettingsStore } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
 
 import { isSealed, openJson, sealJson } from "./private-store.js";
+import { fromBase64Utf8, GITHUB_STORE_TIMEOUT_MS, toBase64Utf8, withTimeoutSignal } from "./store-utils.js";
 
 const DEFAULT_GITHUB_REPO = "undeadtalaei/TGS-Color-Studio";
 const DEFAULT_GITHUB_BRANCH = "main";
@@ -9,21 +10,6 @@ const GROUP_STORE_PATH = "assets/group-settings.json";
 const GH_API_BASE = "https://api.github.com";
 const GH_RAW_BASE = "https://raw.githubusercontent.com";
 const CACHE_TTL_MS = 30_000;
-
-function toBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-function fromBase64Utf8(b64: string): string {
-  const clean = String(b64 || "").replace(/\s+/g, "");
-  const bin = atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
 
 function cleanGroupThemeLabel(raw: string): string {
   const s = String(raw || "").trim();
@@ -114,6 +100,7 @@ export class GroupSettingsManager {
             Accept: "application/vnd.github+json",
             "User-Agent": "tgs-color-studio-bot",
           },
+          signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
         });
         if (res.status === 404) {
           const empty = this.cache || normalizeStore(null);
@@ -139,7 +126,7 @@ export class GroupSettingsManager {
         }
       } else {
         const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${GROUP_STORE_PATH}?t=${Math.floor(now / 15000)}`;
-        const res = await fetchImpl(rawUrl, { method: "GET" });
+        const res = await fetchImpl(rawUrl, { method: "GET", signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS) });
         if (res.ok) {
           const parsed = await res.json().catch(() => null);
           if (parsed && typeof parsed === "object" && ("groups" in parsed || isSealed(parsed))) {
@@ -184,6 +171,7 @@ export class GroupSettingsManager {
         "User-Agent": "tgs-color-studio-bot",
       },
       body: JSON.stringify(body),
+      signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
     });
     if (!res.ok) return res.status;
     const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;

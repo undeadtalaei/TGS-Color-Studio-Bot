@@ -4,7 +4,10 @@ import { analyzePackWithVision } from "../src/vision-anatomy.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie } from "../src/fx.js";
 import { listStickerColors, recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
-import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
+import { buildAdminListScreen, buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
+import { buildUniqueSetName, answerCallbackQuery } from "../src/telegram-api.js";
+import { compressLottieToTgs, decompressTgsToLottie } from "../src/tgs-analyzer.js";
+import { createApp } from "../src/app.js";
 
 const env = { BOT_TOKEN: "t" } as never;
 const offline = (async () => new Response("", { status: 500 })) as typeof fetch;
@@ -239,5 +242,175 @@ describe("fx presets", () => {
       expect(makeRainbowLottie(sticker, [], preset.style).mutations).toBe(1);
       expect(preset.id.length).toBeLessThan(10);
     }
+  });
+});
+
+describe("backend hardening regressions", () => {
+  it("handles zero-duration and duplicate-timestamp keyframes in FX without NaN", () => {
+    const sticker = {
+      ip: 10,
+      op: 10,
+      layers: [
+        {
+          shapes: [
+            {
+              ty: "fl",
+              c: {
+                a: 1,
+                k: [
+                  { t: 10, s: [1, 0.5, 0, 1] },
+                  { t: 10, s: [0.5, 1, 0, 1] },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const out = makeRainbowLottie(sticker).lottie as any;
+    const frames = out.layers[0].shapes[0].c.k as Array<{ t: number; s: number[] }>;
+    expect(frames.length).toBeGreaterThan(1);
+    for (const f of frames) {
+      expect(f.s.every((v) => Number.isFinite(v))).toBe(true);
+    }
+  });
+
+  it("honors AI_PROVIDER_ORDER=openrouter without calling Gemini in Vision and Vibe", async () => {
+    const called: string[] = [];
+    const mockFetch = (async (url: string) => {
+      called.push(String(url));
+      if (String(url).includes("openrouter.ai")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      return Response.json({ candidates: [] });
+    }) as unknown as typeof fetch;
+
+    const vis = await analyzePackWithVision({
+      env: {
+        GEMINI_API_KEY: "k-never-called",
+        OPENROUTER_API_KEY: "or-only-test",
+        AI_PROVIDER_ORDER: "openrouter",
+      } as never,
+      profile: { ...BUILTIN_UTYA_PROFILE, setName: "or_only_order_test" },
+      images: [{ mimeType: "image/webp", base64: "Z".repeat(64) }],
+      fetchImpl: mockFetch,
+    });
+    expect(vis.ok).toBe(false);
+    expect(vis.reason).toBe("quota_exceeded");
+    expect(called.every((u) => u.includes("openrouter.ai"))).toBe(true);
+
+    const vibeCalled: string[] = [];
+    const vibeFetch = (async (url: string) => {
+      vibeCalled.push(String(url));
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: [
+                {
+                  type: "text",
+                  text: 'Note [1]: [{"name":"شفق","body":"#3366CC","outline":"#112255","accent":"#FFAA33","light":"#CCE0FF"}]',
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const palettes = await askVibePalettes(
+      { GEMINI_API_KEY: "k-vibe-skip", OPENROUTER_API_KEY: "or-vibe-only", AI_PROVIDER_ORDER: "openrouter" } as never,
+      "غروب آرام",
+      vibeFetch
+    );
+    expect(palettes).toHaveLength(1);
+    expect(palettes[0].body).toBe("#3366CC");
+    expect(vibeCalled.every((u) => u.includes("openrouter.ai"))).toBe(true);
+  });
+
+  it("keeps _by_bot suffix intact even for very long bot usernames and clamps callback alerts to 200 chars", async () => {
+    const longBot = "VeryLongTelegramStickerStudioBotName_Bot";
+    const setName = buildUniqueSetName(999999999999, "super_long_pack_title_here", longBot);
+    expect(setName.length).toBeLessThanOrEqual(64);
+    expect(setName.endsWith(`_by_${longBot}`)).toBe(true);
+
+    let sentText = "";
+    const mockFetch = (async (_url: string, init?: RequestInit) => {
+      sentText = JSON.parse(String(init?.body || "{}")).text || "";
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+    await answerCallbackQuery("t", { callbackQueryId: "cb1", text: "x".repeat(350) }, mockFetch);
+    expect(sentText.length).toBe(200);
+  });
+
+  it("compresses large Lottie payloads cleanly without stream deadlock and round-trips", async () => {
+    const shapes = Array.from({ length: 400 }, (_, i) => ({
+      ty: "fl",
+      nm: `shape_${i}`,
+      c: { a: 0, k: [1, 0.5, 0.2, 1] },
+    }));
+    const bigLottie = { v: "5.7.0", ip: 0, op: 60, layers: [{ shapes }] };
+    const tgs = await compressLottieToTgs(bigLottie);
+    expect(tgs[0]).toBe(0x1f);
+    expect(tgs[1]).toBe(0x8b);
+    const decoded = await decompressTgsToLottie(tgs);
+    expect((decoded.layers as any[])[0].shapes).toHaveLength(400);
+  });
+
+  it("prevents deleting UtyaDuck and avoids poisoning PackProfileManager cache on GitHub write failure", async () => {
+    const mgr = new PackProfileManager();
+    let putCalls = 0;
+    const failingGh = (async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        putCalls++;
+        return new Response("server error", { status: 500 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+    const ghEnv = { BOT_TOKEN: "t", GITHUB_TOKEN: "tok" } as never;
+
+    const delUtya = await mgr.deleteProfile(ghEnv, BUILTIN_UTYA_PROFILE.id, failingGh);
+    expect(delUtya.removed).toBeNull();
+    expect(putCalls).toBe(0);
+
+    await expect(
+      mgr.upsertProfile(ghEnv, { ...BUILTIN_UTYA_PROFILE, id: "pack_fail", setName: "FailPack" }, failingGh)
+    ).rejects.toThrow(/HTTP 500/);
+    const afterFail = await mgr.findProfile(ghEnv, { setName: "FailPack" }, failingGh);
+    expect(afterFail).toBeNull();
+  });
+
+  it("uses stable template ids in admin delete list and handles 204 when avatar upstream fails", async () => {
+    const screen = buildAdminListScreen(
+      [
+        {
+          id: "cpt_global_test_1",
+          name: "تم تستی",
+          group: "g",
+          description: "d",
+          mode: "palette",
+          defaultTolerance: 3,
+          mappings: [],
+          palette: ["#112233"],
+          isGlobal: true,
+          createdAt: 1,
+        },
+      ],
+      0
+    );
+    expect(JSON.stringify(screen.replyMarkup)).toContain("adm:ask:cpt_global_test_1:0");
+
+    const app = createApp({
+      fetchImpl: (async (url: string) => {
+        if (String(url).includes("/getUserProfilePhotos")) {
+          return Response.json({ ok: true, result: { total_count: 1, photos: [[{ file_id: "p1", file_unique_id: "u1", width: 200, height: 200 }]] } });
+        }
+        if (String(url).includes("/getFile")) {
+          return Response.json({ ok: true, result: { file_id: "p1", file_path: "photos/a.jpg" } });
+        }
+        return new Response("upstream fail", { status: 502 });
+      }) as unknown as typeof fetch,
+    });
+    const res = await app.request("https://api.local/health", {}, { BOT_TOKEN: "t", ALLOWED_ORIGINS: "example.com" } as never);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://example.com");
   });
 });

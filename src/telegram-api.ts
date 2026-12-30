@@ -1,6 +1,21 @@
 import type { TelegramBotCommand, TelegramChatMember, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramSticker, TelegramStickerSet } from "./types.js";
+import { withTimeoutSignal } from "./store-utils.js";
 
 const TG_API_BASE = "https://api.telegram.org";
+const TG_API_TIMEOUT_MS = 25_000;
+const TG_FILE_TIMEOUT_MS = 20_000;
+const IDEMPOTENT_METHODS = new Set([
+  "getMe",
+  "getStickerSet",
+  "getCustomEmojiStickers",
+  "getFile",
+  "getWebhookInfo",
+  "getUserProfilePhotos",
+  "getChatMember",
+  "setWebhook",
+  "setMyCommands",
+  "setChatMenuButton",
+]);
 const botUsernameCache = new Map<string, string>();
 
 export class TelegramApiError extends Error {
@@ -33,7 +48,7 @@ export async function callTelegramApi<T>(
   const url = `${TG_API_BASE}/bot${botToken}/${method}`;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const init: RequestInit = { method: "POST" };
+    const init: RequestInit = { method: "POST", signal: withTimeoutSignal(TG_API_TIMEOUT_MS) };
     if (payload instanceof FormData) {
       init.body = payload;
     } else if (payload) {
@@ -41,7 +56,16 @@ export async function callTelegramApi<T>(
       init.body = JSON.stringify(payload);
     }
 
-    const res = await fetchImpl(url, init);
+    let res: Response;
+    try {
+      res = await fetchImpl(url, init);
+    } catch (err) {
+      if (IDEMPOTENT_METHODS.has(method) && attempt < Math.min(1, maxRetries)) {
+        await sleep(300 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
     const json = (await res.json().catch(() => null)) as {
       ok?: boolean;
       result?: T;
@@ -58,6 +82,10 @@ export async function callTelegramApi<T>(
     if ((res.status === 429 || json?.error_code === 429) && retryAfter && attempt < maxRetries) {
       const waitMs = Math.min(12000, Math.max(500, retryAfter * 1000 + 250));
       await sleep(waitMs);
+      continue;
+    }
+    if (IDEMPOTENT_METHODS.has(method) && (res.status === 502 || res.status === 503 || res.status === 504) && attempt < Math.min(1, maxRetries)) {
+      await sleep(300 * (attempt + 1));
       continue;
     }
 
@@ -133,7 +161,7 @@ export async function fetchTelegramFileStream(
 ): Promise<Response> {
   const cleanPath = filePath.replace(/^\/+/, "");
   const url = `${TG_API_BASE}/file/bot${botToken}/${cleanPath}`;
-  return fetchImpl(url, { method: "GET" });
+  return fetchImpl(url, { method: "GET", signal: withTimeoutSignal(TG_FILE_TIMEOUT_MS) });
 }
 
 export async function sendMessage(
@@ -371,15 +399,18 @@ export function buildUniqueSetName(userId: number, title: string, botUsername: s
     .replace(/^_+|_+$/g, "");
   const baseSlug = rawSlug || "tgs";
 
-  const maxSlugLen = Math.max(2, 64 - prefix.length - suffix.length - randHex.length - 1);
-  const slug = baseSlug.slice(0, maxSlugLen).replace(/_+$/, "") || "tgs";
+  const maxHeadLen = Math.max(1, 64 - suffix.length);
+  const maxSlugLen = Math.max(0, maxHeadLen - prefix.length - randHex.length - 1);
+  const slug = maxSlugLen > 0 ? baseSlug.slice(0, maxSlugLen).replace(/_+$/, "") : "";
 
-  let candidate = `${prefix}${slug}_${randHex}${suffix}`;
-  candidate = candidate.replace(/__+/g, "_");
-  if (!/^[a-zA-Z]/.test(candidate)) {
-    candidate = `s_${candidate}`.slice(0, 64 - suffix.length) + suffix;
+  let head = (slug ? `${prefix}${slug}_${randHex}` : `${prefix}${randHex}`).replace(/__+/g, "_");
+  if (!/^[a-zA-Z]/.test(head)) {
+    head = `s_${head}`;
   }
-  return candidate.slice(0, 64);
+  if (head.length > maxHeadLen) {
+    head = head.slice(0, maxHeadLen).replace(/_+$/, "") || "s";
+  }
+  return `${head}${suffix}`;
 }
 
 export function isOwnedSetName(setName: string, userId: number, botUsername: string): boolean {
@@ -514,7 +545,7 @@ export async function answerCallbackQuery(
     "answerCallbackQuery",
     {
       callback_query_id: params.callbackQueryId,
-      text: params.text,
+      text: params.text ? params.text.slice(0, 200) : undefined,
       show_alert: Boolean(params.showAlert),
     },
     fetchImpl

@@ -61,6 +61,22 @@ interface CachedVisionEntry {
 const visionCache = new Map<string, CachedVisionEntry>();
 const visionInflight = new Map<string, Promise<VisionAnatomyResult>>();
 const keyCooldownUntil = new Map<string, number>();
+const KEY_COOLDOWN_MAX = 128;
+const FORGOTTEN_PACKS_MAX = 256;
+
+function setKeyCooldown(key: string, until: number): void {
+  const now = Date.now();
+  if (keyCooldownUntil.size >= KEY_COOLDOWN_MAX) {
+    for (const [k, exp] of keyCooldownUntil.entries()) {
+      if (exp <= now) keyCooldownUntil.delete(k);
+    }
+    if (keyCooldownUntil.size >= KEY_COOLDOWN_MAX) {
+      const oldest = keyCooldownUntil.keys().next().value;
+      if (oldest !== undefined) keyCooldownUntil.delete(oldest);
+    }
+  }
+  keyCooldownUntil.set(key, until);
+}
 
 export function collectGeminiApiKeys(env: AppEnv): string[] {
   const raw = [env.GEMINI_API_KEY || "", env.GEMINI_API_KEYS || ""]
@@ -288,11 +304,6 @@ async function tryOpenRouterVision(params: {
   const apiKey = (params.env.OPENROUTER_API_KEY || "").trim();
   if (!apiKey) return { ok: false, model: "openrouter", error: "OPENROUTER_API_KEY ثبت نشده است" };
 
-  const keyHash = fastHash(`or:${apiKey}`);
-  if ((keyCooldownUntil.get(keyHash) || 0) > Date.now()) {
-    return { ok: false, model: "openrouter", error: "سهمیه OpenRouter موقتاً تکمیل است", quotaHit: true };
-  }
-
   const configuredModel = (params.env.OPENROUTER_VISION_MODEL || "").trim();
   const models = Array.from(new Set([configuredModel, ...DEFAULT_OPENROUTER_MODELS].filter(Boolean)));
   const promptText = buildVisionPrompt(params.profile, params.isIsolatedColorMap, params.correctionText);
@@ -306,9 +317,16 @@ async function tryOpenRouterVision(params: {
   ];
 
   let lastErr = "پاسخی از OpenRouter دریافت نشد";
+  let sawQuota = false;
   for (const m of models) {
     const remaining = params.deadline - Date.now();
     if (remaining < 2000) break;
+    const modelCooldownKey = fastHash(`or:${apiKey}:${m}`);
+    if ((keyCooldownUntil.get(modelCooldownKey) || 0) > Date.now()) {
+      sawQuota = true;
+      lastErr = "سهمیه OpenRouter موقتاً تکمیل است";
+      continue;
+    }
     try {
       const res = await fetchWithTimeout(
         params.fetchImpl,
@@ -329,7 +347,9 @@ async function tryOpenRouterVision(params: {
         Math.min(VISION_REQUEST_TIMEOUT_MS, remaining)
       );
       if (res.status === 429) {
-        // Free models are rate-limited individually; try the next one.
+        // Free models are rate-limited individually; cool down this key+model and try the next one.
+        setKeyCooldown(modelCooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
+        sawQuota = true;
         lastErr = "سهمیه OpenRouter موقتاً تکمیل است";
         continue;
       }
@@ -386,7 +406,7 @@ async function tryOpenRouterVision(params: {
       lastErr = err instanceof Error && /abort/i.test(err.message) ? "تایم‌اوت OpenRouter" : "خطای اتصال به OpenRouter";
     }
   }
-  return { ok: false, model: "openrouter", error: lastErr };
+  return { ok: false, model: "openrouter", error: lastErr, quotaHit: sawQuota };
 }
 
 
@@ -397,10 +417,16 @@ function normalizePackKey(value?: string | null): string {
 }
 
 export function markPackForgotten(setName?: string | null, originKey?: string | null): void {
-  const s = normalizePackKey(setName);
-  const o = normalizePackKey(originKey);
-  if (s) forgottenPackKeys.add(s);
-  if (o) forgottenPackKeys.add(o);
+  const addBounded = (k: string) => {
+    if (!k) return;
+    if (forgottenPackKeys.size >= FORGOTTEN_PACKS_MAX) {
+      const oldest = forgottenPackKeys.values().next().value;
+      if (oldest !== undefined) forgottenPackKeys.delete(oldest);
+    }
+    forgottenPackKeys.add(k);
+  };
+  addBounded(normalizePackKey(setName));
+  addBounded(normalizePackKey(originKey));
 }
 
 export function unmarkPackForgotten(setName?: string | null, originKey?: string | null): void {
@@ -553,12 +579,17 @@ export async function analyzePackWithVision(params: {
       .toLowerCase()
       .split(/[,\s]+/)
       .filter(Boolean);
-    const openRouterFirst = hasOpenRouter && providerOrder[0] === "openrouter";
+    const allowGemini = providerOrder.includes("gemini");
+    const allowOpenRouter = providerOrder.includes("openrouter");
+    const openRouterFirst = hasOpenRouter && allowOpenRouter && providerOrder[0] === "openrouter";
     const deadline = Date.now() + VISION_TOTAL_BUDGET_MS;
-    // Keep part of the budget for the OpenRouter fallback when one is configured.
-    const geminiDeadline = hasOpenRouter && !openRouterFirst ? deadline - 12000 : deadline;
+    // Reserve budget for the secondary provider when both providers are enabled.
+    const hasSecondaryOpenRouter = hasOpenRouter && allowOpenRouter && !openRouterFirst;
+    const hasSecondaryGemini = allowGemini && apiKeys.length > 0 && openRouterFirst;
+    const geminiDeadline = hasSecondaryOpenRouter ? deadline - 12000 : deadline;
+    const openRouterDeadline = hasSecondaryGemini ? deadline - 12000 : deadline;
 
-    const runOpenRouter = async () => {
+    const runOpenRouter = async (orDeadline: number) => {
       const orRes = await tryOpenRouterVision({
         env: params.env,
         profile: params.profile,
@@ -566,7 +597,7 @@ export async function analyzePackWithVision(params: {
         isIsolatedColorMap: Boolean(params.isIsolatedColorMap),
         correctionText: params.correctionText,
         fetchImpl,
-        deadline,
+        deadline: orDeadline,
       });
       if (orRes.ok && orRes.entry) {
         writeCache(cacheKey, orRes.entry);
@@ -589,12 +620,16 @@ export async function analyzePackWithVision(params: {
     let lastReason: "quota_exceeded" | "api_error" | "parse_error" = "api_error";
 
     if (openRouterFirst) {
-      const { success, orRes } = await runOpenRouter();
+      const { success, orRes } = await runOpenRouter(openRouterDeadline);
       if (success) return success;
-      if (orRes.error) lastError = orRes.error;
+      if (orRes.error) {
+        lastError = orRes.error;
+        if (orRes.quotaHit) lastReason = "quota_exceeded";
+      }
     }
 
-    for (const apiKey of apiKeys) {
+    if (allowGemini) for (const apiKey of apiKeys) {
+      if (geminiDeadline - Date.now() < 2000) break;
 
       for (let i = 0; i < candidateModels.length; i++) {
         const m = candidateModels[i];
@@ -619,7 +654,7 @@ export async function analyzePackWithVision(params: {
           const res = await fetchWithTimeout(fetchImpl, ep, reqInit, Math.min(VISION_REQUEST_TIMEOUT_MS, remaining));
 
           if (res.status === 429) {
-            keyCooldownUntil.set(cooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
+            setKeyCooldown(cooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
             lastReason = "quota_exceeded";
             lastError = "سهمیه API موقتاً تکمیل است — آناتومی با موتور هوشمند داخلی تحلیل شد.";
             continue;
@@ -700,8 +735,8 @@ export async function analyzePackWithVision(params: {
       }
     }
 
-    if (!openRouterFirst && hasOpenRouter && providerOrder.includes("openrouter")) {
-      const { success, orRes } = await runOpenRouter();
+    if (!openRouterFirst && hasOpenRouter && allowOpenRouter) {
+      const { success, orRes } = await runOpenRouter(deadline);
       if (success) return success;
       if (orRes.error) {
         lastError = orRes.error;

@@ -1,5 +1,6 @@
 import type { AppEnv, PackProfile, PackProfilesCatalog } from "./types.js";
 import type { FetchLike } from "./telegram-api.js";
+import { fromBase64Utf8, GITHUB_STORE_TIMEOUT_MS, toBase64Utf8, withTimeoutSignal } from "./store-utils.js";
 
 const DEFAULT_GITHUB_REPO = "undeadtalaei/TGS-Color-Studio";
 const DEFAULT_GITHUB_BRANCH = "main";
@@ -7,21 +8,6 @@ const PROFILES_PATH = "assets/pack-profiles.json";
 const GH_API_BASE = "https://api.github.com";
 const GH_RAW_BASE = "https://raw.githubusercontent.com";
 const CACHE_TTL_MS = 30_000;
-
-function toBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-function fromBase64Utf8(b64: string): string {
-  const clean = String(b64 || "").replace(/\s+/g, "");
-  const bin = atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
 
 export const BUILTIN_UTYA_PROFILE: PackProfile = {
   id: "pack_utyaduck",
@@ -105,6 +91,7 @@ export class PackProfileManager {
             Accept: "application/vnd.github+json",
             "User-Agent": "tgs-color-studio-bot",
           },
+          signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
         });
         if (res.status === 404) {
           const def = this.cache || defaultCatalog();
@@ -126,7 +113,7 @@ export class PackProfileManager {
         }
       } else {
         const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${PROFILES_PATH}?t=${Math.floor(now / 15000)}`;
-        const res = await fetchImpl(rawUrl, { method: "GET" });
+        const res = await fetchImpl(rawUrl, { method: "GET", signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS) });
         if (res.ok) {
           const parsed = await res.json().catch(() => null);
           if (parsed && typeof parsed === "object") {
@@ -188,15 +175,20 @@ export class PackProfileManager {
     sha: string | null,
     commitMessage: string,
     fetchImpl: FetchLike
-  ): Promise<{ catalog: PackProfilesCatalog; persisted: boolean }> {
+  ): Promise<
+    | { ok: true; catalog: PackProfilesCatalog; persisted: boolean }
+    | { ok: false; conflict: boolean; error: string }
+  > {
     const next: PackProfilesCatalog = {
       version: 1,
       updatedAt: Date.now(),
       profiles: catalog.profiles,
     };
-    this.cache = next;
-    this.cacheLoadedAt = Date.now();
-    if (!env.GITHUB_TOKEN) return { catalog: next, persisted: false };
+    if (!env.GITHUB_TOKEN) {
+      this.cache = next;
+      this.cacheLoadedAt = Date.now();
+      return { ok: true, catalog: next, persisted: false };
+    }
 
     const repo = (env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
     const branch = (env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim();
@@ -217,20 +209,28 @@ export class PackProfileManager {
         "User-Agent": "tgs-color-studio-bot",
       },
       body: JSON.stringify(body),
+      signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw new Error(`GitHub pack-profiles save failed (HTTP ${res.status}): ${errText.slice(0, 120)}`);
+      return {
+        ok: false,
+        conflict: res.status === 409 || res.status === 422,
+        error: `GitHub pack-profiles save failed (HTTP ${res.status}): ${errText.slice(0, 120)}`,
+      };
     }
     const saved = (await res.json().catch(() => null)) as { content?: { sha?: string } } | null;
     if (saved?.content?.sha) this.lastSha = saved.content.sha;
-    return { catalog: next, persisted: true };
+    this.cache = next;
+    this.cacheLoadedAt = Date.now();
+    return { ok: true, catalog: next, persisted: true };
   }
 
   async upsertProfile(
     env: AppEnv,
     profile: PackProfile,
-    fetchImpl: FetchLike = fetch
+    fetchImpl: FetchLike = fetch,
+    attempt = 0
   ): Promise<{ profile: PackProfile; persisted: boolean; catalog: PackProfilesCatalog }> {
     if (profile.setName.trim().toLowerCase() === "utyaduck") {
       const hasDuckYellow = (profile.parts || []).some(
@@ -254,33 +254,49 @@ export class PackProfileManager {
     if (idx >= 0) nextList[idx] = saved;
     else nextList.push(saved);
 
-    const { catalog: written, persisted } = await this.writeCatalog(
+    const written = await this.writeCatalog(
       env,
       { ...catalog, profiles: nextList },
       sha,
       `feat(brain): learn pack anatomy profile for "${saved.setName}" (${saved.parts.length} parts)`,
       fetchImpl
     );
-    return { profile: saved, persisted, catalog: written };
+    if (!written.ok) {
+      if (written.conflict && attempt < 2) {
+        return this.upsertProfile(env, profile, fetchImpl, attempt + 1);
+      }
+      throw new Error(written.error);
+    }
+    return { profile: saved, persisted: written.persisted, catalog: written.catalog };
   }
 
   async deleteProfile(
     env: AppEnv,
     profileId: string,
-    fetchImpl: FetchLike = fetch
+    fetchImpl: FetchLike = fetch,
+    attempt = 0
   ): Promise<{ removed: PackProfile | null; catalog: PackProfilesCatalog }> {
     const { catalog, sha } = await this.readCatalog(env, fetchImpl, true);
     const idx = catalog.profiles.findIndex((p) => p.id === profileId);
     if (idx < 0) return { removed: null, catalog };
     const removed = catalog.profiles[idx];
+    if (removed.setName.trim().toLowerCase() === "utyaduck") {
+      return { removed: null, catalog };
+    }
     const nextList = catalog.profiles.filter((p) => p.id !== profileId);
-    const { catalog: written } = await this.writeCatalog(
+    const written = await this.writeCatalog(
       env,
       { ...catalog, profiles: nextList },
       sha,
       `chore(brain): remove pack profile "${removed.setName}"`,
       fetchImpl
     );
-    return { removed, catalog: written };
+    if (!written.ok) {
+      if (written.conflict && attempt < 2) {
+        return this.deleteProfile(env, profileId, fetchImpl, attempt + 1);
+      }
+      throw new Error(written.error);
+    }
+    return { removed, catalog: written.catalog };
   }
 }

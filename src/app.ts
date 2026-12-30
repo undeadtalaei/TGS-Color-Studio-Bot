@@ -116,7 +116,9 @@ import {
 const DEFAULT_MINI_APP_URL = "https://undeadtalaei.github.io/TGS-Color-Studio/";
 const DEFAULT_ORIGIN = "https://undeadtalaei.github.io";
 const TME_BASE = "https://t.me";
-const MAX_FILES_PER_REQUEST = 10;
+const MAX_FILES_PER_CREATE = 50;
+const MAX_FILES_PER_APPEND = 10;
+const PUBLISH_APPEND_BUDGET_MS = 22_000;
 
 type AppVariables = {
   auth: VerifiedInitData;
@@ -4114,16 +4116,19 @@ export function createApp(options: CreateAppOptions = {}) {
     if (items.length === 0) {
       return c.json({ ok: false, error: "At least one valid .tgs file is required in 'files'" }, 400);
     }
-    if (items.length > MAX_FILES_PER_REQUEST) {
+    const maxAllowed = existingSetName ? MAX_FILES_PER_APPEND : MAX_FILES_PER_CREATE;
+    if (items.length > maxAllowed) {
       return c.json(
-        { ok: false, error: `Too many files in one chunk (max ${MAX_FILES_PER_REQUEST} per request)` },
+        { ok: false, error: `Too many files in one chunk (max ${maxAllowed} per request)` },
         400
       );
     }
 
     let activeSetName = existingSetName;
     let addedSoFar = 0;
+    let partial = false;
     const itemResults: Array<{ index: number; fileName: string; ok: boolean; error?: string; retry_after?: number }> = [];
+    const publishStartedAt = Date.now();
     try {
       const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
       let created = false;
@@ -4145,6 +4150,10 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: false, error: "Forbidden: set_name is not owned by this user and bot" }, 403);
         }
         for (let i = 0; i < items.length; i++) {
+          if (i > 0 && Date.now() - publishStartedAt >= PUBLISH_APPEND_BUDGET_MS) {
+            partial = true;
+            break;
+          }
           if (i > 0) await paceFloodControl(effectivePaceMs);
           await addStickerToSet(env.BOT_TOKEN, { userId, name: activeSetName, item: items[i] }, fetchImpl);
           addedSoFar++;
@@ -4157,7 +4166,7 @@ export function createApp(options: CreateAppOptions = {}) {
           ? `${TME_BASE}/addemoji/${activeSetName}`
           : `${TME_BASE}/addstickers/${activeSetName}`;
 
-      if (shouldNotify) {
+      if (shouldNotify && !partial) {
         try {
           await sendMessage(
             env.BOT_TOKEN,
@@ -4176,6 +4185,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({
         ok: true,
         created,
+        partial,
         set_name: activeSetName,
         url: packUrl,
         added: addedSoFar,

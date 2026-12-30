@@ -38,17 +38,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface TelegramCallOptions {
+  maxRetryAfterSec?: number;
+  timeoutMs?: number;
+}
+
 export async function callTelegramApi<T>(
   botToken: string,
   method: string,
   payload?: Record<string, unknown> | FormData,
   fetchImpl: FetchLike = fetch,
-  maxRetries = 3
+  maxRetries = 3,
+  callOpts?: TelegramCallOptions
 ): Promise<T> {
   const url = `${TG_API_BASE}/bot${botToken}/${method}`;
+  const timeoutMs = callOpts?.timeoutMs ?? TG_API_TIMEOUT_MS;
+  const maxRetryAfterSec = callOpts?.maxRetryAfterSec ?? 12;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const init: RequestInit = { method: "POST", signal: withTimeoutSignal(TG_API_TIMEOUT_MS) };
+    const init: RequestInit = { method: "POST", signal: withTimeoutSignal(timeoutMs) };
     if (payload instanceof FormData) {
       init.body = payload;
     } else if (payload) {
@@ -79,8 +87,13 @@ export async function callTelegramApi<T>(
     }
 
     const retryAfter = json?.parameters?.retry_after;
-    if ((res.status === 429 || json?.error_code === 429) && retryAfter && attempt < maxRetries) {
-      const waitMs = Math.min(12000, Math.max(500, retryAfter * 1000 + 250));
+    if (
+      (res.status === 429 || json?.error_code === 429) &&
+      retryAfter &&
+      retryAfter <= maxRetryAfterSec &&
+      attempt < maxRetries
+    ) {
+      const waitMs = Math.min(maxRetryAfterSec * 1000 + 250, Math.max(500, retryAfter * 1000 + 250));
       await sleep(waitMs);
       continue;
     }
@@ -336,7 +349,11 @@ export async function createNewStickerSet(
   });
 
   fd.append("stickers", JSON.stringify(stickersMeta));
-  return callTelegramApi<boolean>(botToken, "createNewStickerSet", fd, fetchImpl);
+  // Up to 50 stickers can be uploaded in one call; give Telegram ample time and fast-fail long 429s to client.
+  return callTelegramApi<boolean>(botToken, "createNewStickerSet", fd, fetchImpl, 1, {
+    maxRetryAfterSec: 4,
+    timeoutMs: 45_000,
+  });
 }
 
 export async function addStickerToSet(
@@ -363,7 +380,11 @@ export async function addStickerToSet(
     })
   );
 
-  return callTelegramApi<boolean>(botToken, "addStickerToSet", fd, fetchImpl);
+  // Fast-fail FloodWait (>4s) so /api/publish returns partial progress + retry_after immediately instead of timing out.
+  return callTelegramApi<boolean>(botToken, "addStickerToSet", fd, fetchImpl, 1, {
+    maxRetryAfterSec: 4,
+    timeoutMs: 18_000,
+  });
 }
 
 export function sanitizeEmoji(raw: string | undefined): string {

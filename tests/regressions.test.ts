@@ -8,6 +8,7 @@ import { buildAdminListScreen, buildAiKnownPackPickerScreen } from "../src/bot-u
 import { buildUniqueSetName, answerCallbackQuery } from "../src/telegram-api.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "../src/tgs-analyzer.js";
 import { createApp } from "../src/app.js";
+import { signInitDataForTest } from "../src/telegram-auth.js";
 
 const env = { BOT_TOKEN: "t" } as never;
 const offline = (async () => new Response("", { status: 500 })) as typeof fetch;
@@ -412,5 +413,97 @@ describe("backend hardening regressions", () => {
     });
     const res = await app.request("https://api.local/health", {}, { BOT_TOKEN: "t", ALLOWED_ORIGINS: "example.com" } as never);
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://example.com");
+  });
+});
+
+describe("pack publish fast single-shot & anti-stall", () => {
+  it("creates up to 50 stickers in a single createNewStickerSet request", async () => {
+    let createCount = 0;
+    let uploadedInCreate = 0;
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/createNewStickerSet")) {
+        createCount++;
+        const body = init?.body as FormData;
+        const meta = JSON.parse(String(body.get("stickers") || "[]")) as unknown[];
+        uploadedInCreate = meta.length;
+        return Response.json({ ok: true, result: true });
+      }
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const botToken = "123456:TEST_PUBLISH_TOKEN";
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
+      botToken
+    );
+    const fakeTgs = new Uint8Array([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    const fd = new FormData();
+    fd.append("title", "Fast 40 Pack");
+    fd.append("sticker_type", "regular");
+    for (let i = 0; i < 40; i++) {
+      fd.append("files", new File([fakeTgs], `s_${i + 1}.tgs`, { type: "application/x-tgsticker" }));
+      fd.append("emojis", "🦆");
+    }
+
+    const res = await app.request(
+      "https://api.local/api/publish",
+      { method: "POST", headers: { Authorization: `tma ${initData}` }, body: fd },
+      { BOT_TOKEN: botToken, BOT_USERNAME: "TgsFastBot" } as never
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { ok: boolean; created: boolean; added: number; partial: boolean };
+    expect(data.ok).toBe(true);
+    expect(data.created).toBe(true);
+    expect(data.added).toBe(40);
+    expect(data.partial).toBe(false);
+    expect(createCount).toBe(1);
+    expect(uploadedInCreate).toBe(40);
+  });
+
+  it("fast-fails long 429 FloodWait during append with added_before_error and retry_after instead of sleeping", async () => {
+    let addCalls = 0;
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/addStickerToSet")) {
+        addCalls++;
+        if (addCalls === 1) return Response.json({ ok: true, result: true });
+        return Response.json(
+          { ok: false, error_code: 429, description: "Too Many Requests: retry after 28", parameters: { retry_after: 28 } },
+          { status: 429 }
+        );
+      }
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const botToken = "123456:TEST_PUBLISH_TOKEN";
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
+      botToken
+    );
+    const fakeTgs = new Uint8Array([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    const fd = new FormData();
+    fd.append("set_name", "u777001_pack_a1b2c3_by_TgsFastBot");
+    fd.append("files", new File([fakeTgs], "s1.tgs", { type: "application/x-tgsticker" }));
+    fd.append("files", new File([fakeTgs], "s2.tgs", { type: "application/x-tgsticker" }));
+    fd.append("emojis", "✨");
+    fd.append("emojis", "🔥");
+
+    const started = Date.now();
+    const res = await app.request(
+      "https://api.local/api/publish",
+      { method: "POST", headers: { Authorization: `tma ${initData}` }, body: fd },
+      { BOT_TOKEN: botToken, BOT_USERNAME: "TgsFastBot" } as never
+    );
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("28");
+    const body = (await res.json()) as { ok: boolean; added_before_error: number; retry_after: number };
+    expect(body.ok).toBe(false);
+    expect(body.added_before_error).toBe(1);
+    expect(body.retry_after).toBe(28);
+    expect(addCalls).toBe(2);
   });
 });

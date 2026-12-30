@@ -1,6 +1,7 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 ## 2026-12-30
+- Pack publish speed & anti-stall: createNewStickerSet now accepts up to 50 stickers in one shot, addStickerToSet fast-fails FloodWait > 4s to the client instead of sleeping into a Vercel timeout, and append chunks honor a 22s server budget with partial progress.
 - Backend hardening & optimization: fixed NaN on zero-span/equal-time FX keyframes, stream deadlock in gzip TGS compression, Vision/Vibe AI_PROVIDER_ORDER & OpenRouter per-model cooldowns, GitHub store caching + 409/422 retries + write-failure cache safety, AES-GCM key caching, admin panel stable template IDs & private error reporting, UtyaDuck delete guard, parallel pack sampling, and single-pass rainbow compression.
 - UI simplified: shorter home/help texts, 2-column sticker keyboard (delete-analysis moved out; use /packs), shorter command menus. All commands still work.
 - Vision AI: per key+model quota cooldown, next-model fallback, 30s total budget, OpenRouter fallback and AI_PROVIDER_ORDER honoured.

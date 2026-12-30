@@ -1,0 +1,13 @@
+# Changelog (notes for anyone, human or AI, working on this bot)
+
+## 2026-12-30
+- Vision AI: per key+model quota cooldown, next-model fallback, 30s total budget, OpenRouter fallback and AI_PROVIDER_ORDER honoured.
+- Pack fingerprint matching fixed (hex offsets).
+- Groups: anonymous admins, `/تم`, cooldown 0, clearer errors for /addtogroup and missing default theme.
+- Deleting a pack analysis: bot admins only; button shown only in private chat.
+- group-settings.json is AES-GCM encrypted (src/private-store.ts, key from BOT_TOKEN). Keep ids out of commit messages.
+- Recolor: eye whites, pupils, black and face parts stay locked (src/locked-colors.ts). Do not let AI output override this.
+- Recolor: beak outline, shine and inside follow the beak color.
+- Private /c and /r without a sticker show usage help.
+- Webhook setup script requests callback_query, inline_query and my_chat_member.
+- Tests for these: tests/regressions.test.ts

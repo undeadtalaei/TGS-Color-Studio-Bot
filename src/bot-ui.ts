@@ -552,7 +552,7 @@ export function buildAiKnownPackPickerScreen(params: {
 
   rows.push([
     btnSuccess("🎲 تصادفی هماهنگ", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
-    btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${params.originKey}`.slice(0, 64) }),
+    ...(params.isGroup ? [] : [btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${params.originKey}`.slice(0, 64) })]),
     btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
   ]);
   if (params.isGroup) {
@@ -671,7 +671,7 @@ export function buildRecoloredStickerKeyboard(
   const randCb = originKey ? `rc:orig:${originKey}:random` : "rc:random";
   const themeRow: TelegramInlineKeyboardButton[] = [
     btnSuccess("🎲 رندوم بعدی", { callback_data: randCb }),
-    btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${originKey}`.slice(0, 64) }),
+    ...(isGroup ? [] : [btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${originKey}`.slice(0, 64) })]),
   ];
   if (originKey) {
     themeRow.push(btnGlass("🎨 تغییر تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }));

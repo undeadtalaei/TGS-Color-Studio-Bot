@@ -3096,6 +3096,19 @@ export function createApp(options: CreateAppOptions = {}) {
         }
       }
 
+      // A colour command without a sticker used to fall through to the generic welcome text.
+      if (privCmd && ["c", "color", "r", "random"].includes(privCmd.cmd) && !extractPackNameFromText(privCmd.arg)) {
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          "🎨 اول یک <b>استیکر متحرک</b> بفرست، بعد روی آن ریپلای کن:\n<code>/r</code> رنگ تصادفی\n<code>/c #FF2E63</code> رنگ دلخواه\n<code>/c سایبرپانک</code> قالب آماده",
+          undefined,
+          fetchImpl,
+          { replyToMessageId: msg.message_id }
+        );
+        return c.json({ ok: true, handled: "private_c_usage" });
+      }
+
       if (/^\/myid(\s|@|$)/i.test(text)) {
         await sendMessage(
           env.BOT_TOKEN,

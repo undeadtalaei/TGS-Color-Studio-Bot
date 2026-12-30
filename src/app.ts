@@ -847,7 +847,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       let visionNote: string | undefined;
       if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
-        const vRes = await const visionPromise = analyzePackWithVision({
+        const vRes = await analyzePackWithVision({
           env,
           profile: analyzed,
           images: thumbImages,

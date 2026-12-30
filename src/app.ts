@@ -410,6 +410,7 @@ export function createApp(options: CreateAppOptions = {}) {
     c.header("Access-Control-Allow-Origin", origin);
     c.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     c.header("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    c.header("Access-Control-Expose-Headers", "Retry-After");
     c.header("Access-Control-Max-Age", "86400");
     if (origin !== "*") {
       c.header("Vary", "Origin");
@@ -4085,7 +4086,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const reqDelayRaw = Number(fd.get("chunk_delay_ms") || 0);
     const effectivePaceMs =
       Number.isFinite(reqDelayRaw) && reqDelayRaw >= 100
-        ? Math.min(2500, Math.round(reqDelayRaw))
+        ? Math.min(3500, Math.round(reqDelayRaw))
         : floodPaceMs;
 
     const rawFiles = fd.getAll("files");

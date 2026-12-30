@@ -86,7 +86,12 @@ export async function callTelegramApi<T>(
       return json.result as T;
     }
 
-    const retryAfter = json?.parameters?.retry_after;
+    const retryAfter =
+      json?.parameters?.retry_after ??
+      (() => {
+        const m = String(json?.description || "").match(/retry after\s+(\d+)/i);
+        return m ? Number(m[1]) : undefined;
+      })();
     if (
       (res.status === 429 || json?.error_code === 429) &&
       retryAfter &&

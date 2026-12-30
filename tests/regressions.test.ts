@@ -506,4 +506,39 @@ describe("pack publish fast single-shot & anti-stall", () => {
     expect(body.retry_after).toBe(28);
     expect(addCalls).toBe(2);
   });
+
+  it("exposes Retry-After header and parses retry_after from description fallback", async () => {
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/createNewStickerSet")) {
+        return Response.json(
+          { ok: false, error_code: 429, description: "Too Many Requests: retry after 45" },
+          { status: 429 }
+        );
+      }
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+
+    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const botToken = "123456:TEST_PUBLISH_TOKEN";
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
+      botToken
+    );
+    const fakeTgs = new Uint8Array([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    const fd = new FormData();
+    fd.append("title", "Flood Fallback Pack");
+    fd.append("files", new File([fakeTgs], "s1.tgs", { type: "application/x-tgsticker" }));
+    fd.append("emojis", "✨");
+
+    const res = await app.request(
+      "https://api.local/api/publish",
+      { method: "POST", headers: { Authorization: `tma ${initData}` }, body: fd },
+      { BOT_TOKEN: botToken, BOT_USERNAME: "TgsFastBot" } as never
+    );
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("45");
+    expect(res.headers.get("Access-Control-Expose-Headers")).toContain("Retry-After");
+    const body = (await res.json()) as { retry_after: number };
+    expect(body.retry_after).toBe(45);
+  });
 });

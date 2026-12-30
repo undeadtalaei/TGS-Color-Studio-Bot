@@ -26,7 +26,35 @@ function rotate([r, g, b]: number[], degrees: number): number[] {
   return [a + min, b2 + min, c2 + min].map((v) => Math.round(v * 1000) / 1000);
 }
 
-/** Every unlocked color cycles through the whole hue wheel once per loop. */
+function hueOf([r, g, b]: number[]): number {
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  if (!d) return 0;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+/** Local time of each precomposition relative to the main timeline (from its layer's start time). */
+function compOffsets(root: any): Map<unknown, number> {
+  const offsets = new Map<unknown, number>();
+  const assets = new Map<string, any>((root.assets || []).map((a: any) => [a.id, a]));
+  const walk = (layers: any[] | undefined, offset: number, depth: number) => {
+    for (const layer of layers || []) {
+      const asset = layer?.refId ? assets.get(layer.refId) : undefined;
+      if (!asset || offsets.has(asset) || depth > 8) continue;
+      const next = offset + (Number(layer.st) || 0);
+      offsets.set(asset, next);
+      walk(asset.layers, next, depth + 1);
+    }
+  };
+  walk(root.layers, 0, 0);
+  return offsets;
+}
+
+/**
+ * All unlocked colors share one hue at any moment and travel the whole wheel once per loop;
+ * each keeps its own lightness and saturation, so shading and outlines stay readable.
+ */
 export function makeRainbowLottie(
   lottie: unknown,
   parts: Part[] = []
@@ -50,7 +78,11 @@ export function makeRainbowLottie(
   };
   const unit = (v: number[]) => (Math.max(...v.slice(0, 3)) > 1 ? v.map((x, i) => (i < 3 ? x / 255 : x)) : v);
   const span = end - start;
-  const spin = (rgb: number[], t: number) => rotate(rgb, (360 * (t - start)) / span);
+  const body = parts.find((p) => p.role === "body" && !isFaceLabel(p.label));
+  const baseHue = body ? hueOf([1, 3, 5].map((i) => parseInt(body.hex.slice(i, i + 2), 16) / 255)) : 0;
+  const offsets = compOffsets(out);
+  let offset = 0; // start time of the composition being visited
+  const spin = (rgb: number[], t: number) => rotate(rgb, baseHue + (360 * (t + offset - start)) / span - hueOf(rgb));
 
   /** Re-keys a static or already animated value so that its colors cycle over the loop. */
   const cycle = (k: unknown[], recolor: (value: number[], t: number) => number[]) => {
@@ -67,8 +99,8 @@ export function makeRainbowLottie(
       const mix = (t - source[i].t) / (next.t - source[i].t);
       return from.map((v, j) => v + ((to[j] ?? v) - v) * mix);
     };
-    const times = new Set(Array.from({ length: 13 }, (_, i) => Math.round(start + (span * i) / 12)));
-    for (const kf of source) if (kf.t > start && kf.t < end) times.add(kf.t);
+    const times = new Set(Array.from({ length: 13 }, (_, i) => Math.round(start - offset + (span * i) / 12)));
+    for (const kf of source) if (kf.t > start - offset && kf.t < end - offset) times.add(kf.t);
     const ordered = [...times].sort((x, y) => x - y);
     return ordered.map((t, i) => ({
       t,
@@ -83,6 +115,8 @@ export function makeRainbowLottie(
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit);
     if (!node || typeof node !== "object") return;
+    const outer = offset;
+    offset = offsets.get(node) ?? offset;
     const shape = node as {
       ty?: unknown;
       c?: { a?: number; k?: unknown };
@@ -122,6 +156,7 @@ export function makeRainbowLottie(
       }
     }
     Object.values(node).forEach(visit);
+    offset = outer;
   };
   visit(out);
   return { lottie: out, mutations };

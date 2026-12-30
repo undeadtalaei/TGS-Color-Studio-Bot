@@ -172,3 +172,23 @@ describe("rainbow body", () => {
     expect(a.c.k[4].s).not.toEqual(a.c.k[0].s);
   });
 });
+
+describe("rainbow sync", () => {
+  it("gives different colors the same hue at every moment, also inside precompositions", () => {
+    const fill = (k: number[]) => ({ ty: "fl", c: { a: 0, k } });
+    const out = makeRainbowLottie({
+      ip: 0,
+      op: 180,
+      layers: [{ shapes: [fill([0, 0, 1, 1])] }, { refId: "c", st: 30 }],
+      assets: [{ id: "c", layers: [{ shapes: [fill([0, 1, 0, 1])] }] }],
+    }).lottie as any;
+    const top = out.layers[0].shapes[0].c.k;
+    const nested = out.assets[0].layers[0].shapes[0].c.k;
+    // local frame 0 of the precomposition is main frame 30
+    expect(nested[0].t).toBe(-30);
+    for (const frame of nested) {
+      const same = top.find((f: any) => f.t === frame.t + 30);
+      if (same) expect(frame.s).toEqual(same.s);
+    }
+  });
+});

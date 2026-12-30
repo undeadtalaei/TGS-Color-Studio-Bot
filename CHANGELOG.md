@@ -14,4 +14,5 @@
 - Inline mode: each template names and opens its own pack instead of always UtyaDuck.
 - "🚩 رنگ اشتباه" button (rep:<originKey>) sends the recolored sticker, pack and colors with roles to ADMIN_IDS.
 - /rainbow (and 🌈 button): animated hue cycle; /vibe <mood>: AI picks the theme color (src/fx.ts). Re-run /setup to list the commands.
+- /vibe now applies full AI palettes (3 variants in private, 1 in groups) with built-in fallbacks; added /disco. Rainbow: synced hue, darker outlines, gradients/keyframes included.
 - Tests for these: tests/regressions.test.ts

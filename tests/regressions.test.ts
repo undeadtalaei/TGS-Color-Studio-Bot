@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
-import { makeRainbowLottie } from "../src/fx.js";
+import { askVibePalettes, makeRainbowLottie } from "../src/fx.js";
 import { listStickerColors, recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 import { buildAiKnownPackPickerScreen } from "../src/bot-ui.js";
@@ -205,5 +205,29 @@ describe("rainbow outline", () => {
     for (const i of [0, 4, 8]) {
       expect(Math.max(...stroke.c.k[i].s.slice(0, 3))).toBeLessThan(Math.max(...fill.c.k[i].s.slice(0, 3)) * 0.85);
     }
+  });
+});
+
+describe("vibe and disco", () => {
+  const fill = (k: number[]) => ({ ty: "fl", c: { a: 0, k } });
+  const sticker = () => ({ ip: 0, op: 180, layers: [{ shapes: [fill([1, 0.69, 0.09, 1]), fill([1, 1, 1, 1])] }] });
+
+  it("applies a static palette and leaves eye whites alone", () => {
+    const palette = { name: "x", body: "#0000FF", outline: "#000066", accent: "#00FF00", light: "#CCCCFF" };
+    const [body, white] = (makeRainbowLottie(sticker(), [], { palette }).lottie as any).layers[0].shapes;
+    expect(body.c.a).toBe(0);
+    expect(body.c.k[2]).toBeGreaterThan(body.c.k[0]);
+    expect(white.c.k).toEqual([1, 1, 1, 1]);
+  });
+
+  it("uses hold keyframes for disco", () => {
+    const [body] = (makeRainbowLottie(sticker(), [], { disco: true }).lottie as any).layers[0].shapes;
+    expect(body.c.k).toHaveLength(7);
+    expect(body.c.k[0].h).toBe(1);
+  });
+
+  it("falls back to built-in palettes without any AI key", async () => {
+    const found = await askVibePalettes({} as never, "غروب کنار دریا", (async () => new Response("", { status: 500 })) as never);
+    expect(found.length).toBeGreaterThan(0);
   });
 });

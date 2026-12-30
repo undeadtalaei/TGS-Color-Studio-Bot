@@ -55,9 +55,14 @@ function compOffsets(root: any): Map<unknown, number> {
  * All unlocked colors share one hue at any moment and travel the whole wheel once per loop;
  * each keeps its own lightness and saturation, so shading and outlines stay readable.
  */
+export type VibePalette = { name: string; body: string; outline: string; accent: string; light: string };
+
+export type FxStyle = { disco?: boolean; palette?: VibePalette };
+
 export function makeRainbowLottie(
   lottie: unknown,
-  parts: Part[] = []
+  parts: Part[] = [],
+  style: FxStyle = {}
 ): { lottie: Record<string, unknown>; mutations: number } {
   const out = structuredClone(lottie) as Record<string, unknown>;
   const start = Number(out.ip) || 0;
@@ -88,6 +93,14 @@ export function makeRainbowLottie(
   const cycle = (k: unknown[], recolor: (value: number[], t: number) => number[]) => {
     const animated = typeof k[0] === "object";
     const source = animated ? (k as Array<{ t: number; s?: number[]; e?: number[]; h?: number }>) : [];
+    if (style.palette) {
+      if (!animated) return recolor(k as number[], 0) as unknown[];
+      return source.map((f) => ({
+        ...f,
+        ...(f.s ? { s: recolor(f.s, f.t) } : {}),
+        ...(f.e ? { e: recolor(f.e, f.t) } : {}),
+      }));
+    }
     const valueAt = (t: number): number[] => {
       if (!animated) return k as number[];
       let i = 0;
@@ -99,13 +112,14 @@ export function makeRainbowLottie(
       const mix = (t - source[i].t) / (next.t - source[i].t);
       return from.map((v, j) => v + ((to[j] ?? v) - v) * mix);
     };
-    const times = new Set(Array.from({ length: 13 }, (_, i) => Math.round(start - offset + (span * i) / 12)));
+    const steps = style.disco ? 6 : 12;
+    const times = new Set(Array.from({ length: steps + 1 }, (_, i) => Math.round(start - offset + (span * i) / steps)));
     for (const kf of source) if (kf.t > start - offset && kf.t < end - offset) times.add(kf.t);
     const ordered = [...times].sort((x, y) => x - y);
     return ordered.map((t, i) => ({
       t,
       s: recolor(valueAt(t), t),
-      ...(i < ordered.length - 1 ? { i: { x: [1], y: [1] }, o: { x: [0], y: [0] } } : {}),
+      ...(i < ordered.length - 1 ? (style.disco ? { h: 1 } : { i: { x: [1], y: [1] }, o: { x: [0], y: [0] } }) : {}),
     }));
   };
 
@@ -121,7 +135,20 @@ export function makeRainbowLottie(
     const part = parts.find((p) => dist(p.hex, toHex(rgb)) <= 12);
     const outline = part?.role === "stroke" || /خط دور|دورخط/.test(part?.label || "") || (isStroke && part?.role !== "body");
     const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;
-    return spin(rgb, t).map((v) => Math.round(v * factor * 1000) / 1000);
+    if (style.palette) return fromPalette(rgb, part?.role, outline);
+    // Disco jumps between six colors instead of gliding.
+    const at = style.disco ? start + Math.floor(((t + offset - start) / span) * 6) * (span / 6) - offset : t;
+    return spin(rgb, at).map((v) => Math.round(v * factor * 1000) / 1000);
+  };
+
+  // Palette mode: the role picks the color, the original shade relative to the body keeps the depth.
+  const fromPalette = (rgb: number[], role: string | undefined, outline: boolean): number[] => {
+    const p = style.palette!;
+    const hex = outline ? p.outline : role === "accent" ? p.accent : role === "highlight" ? p.light : p.body;
+    const target = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    if (outline || role === "accent" || role === "highlight") return target;
+    const shift = Math.max(-0.22, Math.min(0.22, lightness(rgb) - bodyLightness));
+    return target.map((v) => Math.round(Math.min(1, Math.max(0, v + shift)) * 1000) / 1000);
   };
 
   const visit = (node: unknown): void => {
@@ -143,7 +170,7 @@ export function makeRainbowLottie(
           const rgb = unit(v);
           return keeps(rgb) ? rgb : [...paint(rgb, t, shape.ty === "st"), rgb[3] ?? 1];
         });
-        shape.c = { a: 1, k: frames };
+        shape.c = { a: typeof frames[0] === "object" ? 1 : 0, k: frames };
         mutations++;
       }
     }
@@ -163,7 +190,7 @@ export function makeRainbowLottie(
           });
           return next;
         });
-        shape.g!.k = { a: 1, k: frames };
+        shape.g!.k = { a: typeof frames[0] === "object" ? 1 : 0, k: frames };
         mutations++;
       }
     }
@@ -174,13 +201,52 @@ export function makeRainbowLottie(
   return { lottie: out, mutations };
 }
 
-/** Asks the configured AI for one theme color matching a described mood. Returns null when unavailable. */
-export async function askVibeColor(env: AppEnv, mood: string, fetchImpl: FetchLike): Promise<string | null> {
-  const prompt = `Pick ONE vivid, mid-lightness HEX color for a sticker character that evokes this mood or scene: "${mood.slice(0, 200)}". Reply with the HEX code only.`;
-  const pick = (text?: string) => {
-    const hex = /#[0-9a-fA-F]{6}\b/.exec(text || "")?.[0];
-    return hex ? hex.toUpperCase() : null;
-  };
+const palette = (name: string, body: string, outline: string, accent: string, light: string): VibePalette => ({
+  name,
+  body,
+  outline,
+  accent,
+  light,
+});
+
+/** Used when no AI is reachable, so common moods always work. */
+const BUILTIN_VIBES: Array<[RegExp, VibePalette[]]> = [
+  [/غروب|طلوع|sunset|کویر/i, [palette("آسمان نارنجی", "#FF7A3D", "#8A2C4A", "#FFD166", "#FFE8B0"), palette("ارغوان عصر", "#B45CC8", "#4A2272", "#FF8C69", "#FFD0E0")]],
+  [/دریا|اقیانوس|آب|ocean|sea/i, [palette("موج فیروزه‌ای", "#21C1C9", "#0B4F71", "#FFD27F", "#C8F7F5"), palette("اعماق", "#2F6FD6", "#132A63", "#5EF2D6", "#A9D4FF")]],
+  [/جنگل|طبیعت|بهار|forest/i, [palette("برگ تازه", "#5DBB4F", "#1F5A32", "#FFC94A", "#DDF7B5"), palette("خزه و مه", "#6E9F86", "#2C4A41", "#E8A15A", "#D6EFE2")]],
+  [/شب|کهکشان|فضا|night|space/i, [palette("کهکشان", "#5B4BD6", "#1B1446", "#FF5FA2", "#9FE8FF"), palette("نیمه‌شب", "#2E4272", "#0E1533", "#F5D76E", "#AFC3FF")]],
+  [/آتش|جهنم|خشم|fire|lava/i, [palette("گدازه", "#FF4B1F", "#6E0F0F", "#FFC300", "#FFE29A"), palette("آتش آبی", "#2D9CFF", "#10307A", "#8EF6FF", "#E0FBFF")]],
+  [/عشق|صورتی|رمانتیک|love/i, [palette("آب‌نبات", "#FF6FA5", "#9B1F5A", "#FFB3C7", "#FFE3EC"), palette("رز", "#D93A5E", "#6B1230", "#FFC2A1", "#FFD9DF")]],
+  [/یخ|برف|زمستان|ice|winter/i, [palette("یخچال", "#8ED6FF", "#2B6C99", "#E6FBFF", "#FFFFFF"), palette("شفق", "#55E0B0", "#1C4E6E", "#B58CFF", "#DFFFF4")]],
+  [/سایبر|نئون|cyber|neon/i, [palette("نئون", "#FF2BD6", "#3A0CA3", "#00F5D4", "#FDFF6B"), palette("ماتریکس", "#1FE06B", "#063B22", "#00C2FF", "#C9FFD9")]],
+];
+
+const builtinVibe = (mood: string): VibePalette[] => BUILTIN_VIBES.find(([re]) => re.test(mood))?.[1] || [];
+
+/** Reads AI output defensively: only complete palettes with valid HEX colors are used. */
+function parsePalettes(text?: string): VibePalette[] {
+  const json = /\[[\s\S]*\]/.exec(text || "")?.[0];
+  if (!json) return [];
+  try {
+    const isHex = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+    return (JSON.parse(json) as Array<Partial<VibePalette>>)
+      .filter((p) => p && isHex(p.body) && isHex(p.outline) && isHex(p.accent) && isHex(p.light))
+      .slice(0, 3)
+      .map((p) => palette(String(p.name || "وایب").slice(0, 32), p.body!, p.outline!, p.accent!, p.light!));
+  } catch {
+    return [];
+  }
+}
+
+/** Three art-directed palettes for a described mood; empty when neither AI nor a built-in matches. */
+export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: FetchLike): Promise<VibePalette[]> {
+  const prompt = [
+    "You are a color art director for animated sticker characters.",
+    `Mood or scene (may be Persian): "${mood.slice(0, 200)}"`,
+    "Create 3 clearly different palettes. Each needs: name (short, poetic, in Persian), body (main color),",
+    "outline (same family, much darker), accent (contrasting details), light (pale glow). Keep the body mid-lightness.",
+    'Reply ONLY with a JSON array: [{"name":"","body":"#RRGGBB","outline":"#RRGGBB","accent":"#RRGGBB","light":"#RRGGBB"}]',
+  ].join("\n");
   const deadline = Date.now() + 15000;
   const post = async (url: string, headers: Record<string, string>, body: unknown): Promise<any> => {
     const left = deadline - Date.now();
@@ -205,16 +271,17 @@ export async function askVibeColor(env: AppEnv, mood: string, fetchImpl: FetchLi
         { "x-goog-api-key": key },
         { contents: [{ parts: [{ text: prompt }] }] }
       );
-      const hex = pick(data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join(""));
-      if (hex) return hex;
+      const found = parsePalettes(data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join(""));
+      if (found.length) return found;
     }
   }
   const orKey = (env.OPENROUTER_API_KEY || "").trim();
-  if (!orKey) return null;
+  if (!orKey) return builtinVibe(mood);
   const data = await post(
     "https://openrouter.ai/api/v1/chat/completions",
     { Authorization: `Bearer ${orKey}` },
     { model: "openrouter/free", messages: [{ role: "user", content: prompt }] }
   );
-  return pick(data?.choices?.[0]?.message?.content);
+  const found = parsePalettes(data?.choices?.[0]?.message?.content);
+  return found.length ? found : builtinVibe(mood);
 }

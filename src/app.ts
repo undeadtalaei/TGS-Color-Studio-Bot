@@ -1,4 +1,4 @@
-import { askVibeColor, makeRainbowLottie } from "./fx.js";
+import { askVibePalettes, makeRainbowLottie, type FxStyle } from "./fx.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -560,6 +560,7 @@ export function createApp(options: CreateAppOptions = {}) {
       setName?: string;
       origin?: StickerOriginRecord;
       originKey?: string;
+      fx?: FxStyle;
     }): Promise<{ ok: true; label: string; bytes: number; originKey: string } | { ok: false; reason: string }> => {
       await sendChatAction(env.BOT_TOKEN, params.chatId, "choose_sticker", fetchImpl, params.threadId);
       const effectiveOrigin: StickerOriginRecord = params.origin || {
@@ -592,8 +593,8 @@ export function createApp(options: CreateAppOptions = {}) {
       let labelUsed = "تصادفی";
 
       if (params.mode === "rainbow") {
-        outLottie = makeRainbowLottie(lottie, learnedProfile?.parts).lottie;
-        labelUsed = "رنگین‌کمان";
+        outLottie = makeRainbowLottie(lottie, learnedProfile?.parts, params.fx).lottie;
+        labelUsed = params.fx?.palette?.name || (params.fx?.disco ? "دیسکو" : "رنگین‌کمان");
       } else if (params.mode === "random") {
         const res = recolorLottieRandom(lottie, undefined, learnedProfile);
         outLottie = res.lottie;
@@ -1931,7 +1932,8 @@ export function createApp(options: CreateAppOptions = {}) {
             targetFileId: activeOrigin.fileId,
             targetFileName: activeOrigin.fileName,
             emoji,
-            mode: presetKey === "rainbow" ? "rainbow" : presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
+            fx: presetKey === "disco" ? { disco: true } : undefined,
+            mode: presetKey === "rainbow" || presetKey === "disco" ? "rainbow" : presetKey === "random" ? "random" : presetKey.startsWith("tpl:") ? "tpl_index" : "preset",
             query: presetKey.startsWith("tpl:") ? presetKey.slice(4) : presetKey,
             isGroup: isGroupCb,
             botUsername,
@@ -2517,7 +2519,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
-      const fx = /^\/(rainbow|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+      const fx = /^\/(rainbow|disco|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
       if (fx) {
         const fxName = fx[1].toLowerCase();
         const mood = (fx[3] || "").trim();
@@ -2541,8 +2543,8 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!resolved || !target || (fxName === "vibe" && !mood)) {
           return say(
             fxName === "vibe"
-              ? "✨ روی یک استیکر متحرک ریپلای کن و حس‌وحالش رو بنویس:\n<code>/vibe غروب کنار دریا</code>"
-              : "🌈 روی یک استیکر متحرک ریپلای کن و <code>/rainbow</code> بفرست.",
+              ? "✨ روی یک استیکر متحرک ریپلای کن و حس‌وحالش رو بنویس:\n<code>/vibe غروب کنار دریا</code>\n<code>/vibe شب سایبرپانک بارونی</code>\n<code>/vibe آبنبات بچگی</code>"
+              : "🌈 روی یک استیکر متحرک ریپلای کن و <code>/rainbow</code> یا <code>/disco</code> بفرست.",
             "fx_usage"
           );
         }
@@ -2551,27 +2553,37 @@ export function createApp(options: CreateAppOptions = {}) {
         if (fxCooldown.size > 500) fxCooldown.clear();
         fxCooldown.set(chatId, Date.now());
 
-        let hex = "";
+        let styles: FxStyle[] = [{ disco: fxName === "disco" }];
         if (fxName === "vibe") {
-          hex = (await askVibeColor(env, mood, fetchImpl)) || "";
-          if (!hex) return say("⚠️ الان به هوش مصنوعی دسترسی ندارم؛ کمی بعد دوباره امتحان کن.", "vibe_unavailable");
+          const palettes = await askVibePalettes(env, mood, fetchImpl);
+          if (!palettes.length) {
+            return say("⚠️ الان به هوش مصنوعی دسترسی ندارم. با کلمه‌هایی مثل غروب، دریا، جنگل، شب، آتش یا نئون امتحان کن.", "vibe_unavailable");
+          }
+          // Groups get one sticker so the chat stays clean; private chats get every variant.
+          styles = palettes.slice(0, inGroup ? 1 : 3).map((palette) => ({ palette }));
         }
-        const done = await executeInstantRecolor({
-          chatId,
-          threadId,
-          replyToMessageId: target.message_id,
-          targetFileId: resolved.origin.fileId,
-          targetFileName: resolved.origin.fileName,
-          emoji: resolved.origin.emoji || "✨",
-          mode: fxName === "vibe" ? "hex" : "rainbow",
-          query: hex,
-          isGroup: inGroup,
-          botUsername: botName,
-          setName: resolved.origin.profileSetName || resolved.origin.setName,
-          origin: resolved.origin,
-          originKey: resolved.originKey,
-        });
-        if (!done.ok) return say("⚠️ رنگ‌آمیزی این استیکر ممکن نشد.", "fx_failed");
+        for (const style of styles) {
+          const done = await executeInstantRecolor({
+            chatId,
+            threadId,
+            replyToMessageId: target.message_id,
+            targetFileId: resolved.origin.fileId,
+            targetFileName: resolved.origin.fileName,
+            emoji: resolved.origin.emoji || "✨",
+            mode: "rainbow",
+            fx: style,
+            isGroup: inGroup,
+            botUsername: botName,
+            setName: resolved.origin.profileSetName || resolved.origin.setName,
+            origin: resolved.origin,
+            originKey: resolved.originKey,
+          });
+          if (!done.ok) return say("⚠️ رنگ‌آمیزی این استیکر ممکن نشد.", "fx_failed");
+        }
+        if (fxName === "vibe") {
+          const lines = styles.map(({ palette: p }, i) => `${i + 1}. <b>${escapeHtml(p!.name)}</b>  <code>${p!.body}</code> <code>${p!.accent}</code>`);
+          await say([`✨ <b>وایب «${escapeHtml(mood.slice(0, 80))}»</b>`, ...lines].join("\n"), "vibe_summary");
+        }
         return c.json({ ok: true, handled: `fx_${fxName}` });
       }
 

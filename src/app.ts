@@ -847,8 +847,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       let visionNote: string | undefined;
       if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
-        const vRes = await unmarkPackForgotten(activeOrigin?.setName, activeOriginKey);
-          analyzePackWithVision({
+        const vRes = await analyzePackWithVision({
           env,
           profile: analyzed,
           images: thumbImages,
@@ -1501,7 +1500,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (action === "menu") {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
-            const _rawKnownProf = await resolveProfileForOrigin(activeOrigin); const knownProf = isPackForgotten(packSetNameForAi || activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
+            const _rawKnownProf = await resolveProfileForOrigin(activeOrigin); const knownProf = isPackForgotten(activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
             if (knownProf) {
               const screen = buildAiKnownPackPickerScreen({
                 profile: knownProf,
@@ -3151,7 +3150,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const packNameLow = pack.name.trim().toLowerCase();
       const pvOriginResolved = hasDirectTgsMessage ? resolveStickerOrigin(chatId, msg) : null;
       const pvOriginKey = pvOriginResolved?.originKey;
-      const _rawKnownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null); const knownProf = isPackForgotten(packSetNameForAi || activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
+      const _rawKnownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null); const knownProf = isPackForgotten(activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
       let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
       if (hasDirectTgsMessage) {
         const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({

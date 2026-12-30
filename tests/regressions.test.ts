@@ -9,6 +9,7 @@ import { buildUniqueSetName, answerCallbackQuery } from "../src/telegram-api.js"
 import { compressLottieToTgs, decompressTgsToLottie } from "../src/tgs-analyzer.js";
 import { createApp } from "../src/app.js";
 import { signInitDataForTest } from "../src/telegram-auth.js";
+import { mapWithConcurrency } from "../src/publish-worker.js";
 
 const env = { BOT_TOKEN: "t" } as never;
 const offline = (async () => new Response("", { status: 500 })) as typeof fetch;
@@ -592,5 +593,27 @@ describe("background publish jobs queue routes", () => {
     const getJson = (await getRes.json()) as { ok: boolean; job: { id: string; total: number } };
     expect(getJson.job.id).toBe(created.jobId);
     expect(getJson.job.total).toBe(1);
+  });
+});
+
+
+describe("publish preparation concurrency", () => {
+  it("prepares stickers concurrently while preserving their original order", async () => {
+    let active = 0;
+    let peak = 0;
+    const result = await mapWithConcurrency([0, 1, 2, 3, 4, 5], 3, async (value) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      active--;
+      return value * 10;
+    });
+    expect(peak).toBe(3);
+    expect(result).toEqual([0, 10, 20, 30, 40, 50]);
+  });
+
+  it("handles empty input and clamps invalid concurrency safely", async () => {
+    await expect(mapWithConcurrency([], 4, async (value) => value)).resolves.toEqual([]);
+    await expect(mapWithConcurrency([1, 2], 0, async (value) => value)).resolves.toEqual([1, 2]);
   });
 });

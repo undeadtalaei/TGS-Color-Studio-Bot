@@ -4190,6 +4190,7 @@ export function createApp(options: CreateAppOptions = {}) {
         set_name: activeSetName,
         url: packUrl,
         added: addedSoFar,
+        remaining_in_chunk: Math.max(0, items.length - addedSoFar),
         item_results: itemResults,
         adaptive_delay_ms: effectivePaceMs,
       });

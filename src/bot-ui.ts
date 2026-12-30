@@ -10,6 +10,7 @@ import type {
 } from "./types.js";
 import { escapeHtml } from "./telegram-api.js";
 import { PACK_SPECIALIZED_RECIPES, stripThemeCharacterPrefix } from "./tgs-analyzer.js";
+import type { UserWorkspace } from "./user-store.js";
 
 /**
  * Semantic Telegram Bot API Colored Glass Buttons:
@@ -49,6 +50,10 @@ export function btnGlass(
 export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "start", description: "منوی اصلی و ورود به استودیو" },
   { command: "ai", description: "تغییر رنگ هوشمند با ۱۲ تم اختصاصی یا تحلیل AI" },
+  { command: "generate", description: "ساخت سه تم با AI از توضیح متنی (ریپلای)" },
+  { command: "assistant", description: "دستیار AI برای هدایت رنگ‌ها (ریپلای)" },
+  { command: "studio", description: "کتابخانه تم‌ها و تاریخچه شخصی" },
+  { command: "profile", description: "پروفایل و آمار فعالیت" },
   { command: "templates", description: "گالری تم‌های اختصاصی پک‌ها" },
   { command: "help", description: "راهنمای سریع کار با ربات" },
   { command: "myid", description: "نمایش شناسه عددی تلگرام" },
@@ -67,6 +72,10 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "ai", description: "انتخاب از ۱۲ تم اختصاصی یا تحلیل پک با AI (ریپلای)" },
+  { command: "generate", description: "ساخت تم AI از توضیح متنی (ریپلای)" },
+  { command: "assistant", description: "دستیار رنگ AI (ریپلای)" },
+  { command: "studio", description: "ورود به فضای شخصی در پیوی" },
+  { command: "profile", description: "آمار شخصی در پیوی" },
   { command: "c", description: "اعمال سریع تم گروه، نام تم یا #HEX (ریپلای)" },
   { command: "r", description: "تغییر رنگ تصادفی طبیعی روی نسخه اصلی (ریپلای)" },
   { command: "pack", description: "اطلاعات پک و ورود به استودیو" },
@@ -310,6 +319,9 @@ export function buildHomeScreen(params: {
     "",
     "• هر <b>استیکر متحرک</b> یا <b>لینک پک</b> را بفرست تا با ۱۲ تم اختصاصی همان کرکتر رنگش کنم.",
     `• 🧠 پک‌های شناخته‌شده: <b>${packBadge}</b>  ·  🎨 تم‌های اختصاصی: <b>${tplBadge}</b>`,
+    "• <code>/generate غروب آرام</code> سه پیشنهاد تم AI می‌سازد؛ با <code>/assistant</code> هم رنگ‌ها را دقیق‌تر هدایت کن.",
+    "• <code>/studio</code> کتابخانه شخصی و <code>/profile</code> آمار فعالیت را باز می‌کند.",
+    "• خروجی‌ها دکمه مقایسه نسخه اصلی و نتیجه دارند.",
     "• روی هر استیکر (حتی رنگ‌شده!) ریپلای کن <code>/ai</code> تا همیشه از روی <b>نسخه اصلی</b> رنگ شود.",
   ].join("\n");
 
@@ -324,6 +336,7 @@ export function buildHomeScreen(params: {
       btnGlass("🔎 اشتراک Inline", { switch_inline_query: "" }),
       btnGlass("❓ راهنما", { callback_data: "nav:help" }),
     ],
+    [btnSuccess("🗂️ My Studio", { callback_data: "ws:open" }), btnGlass("👤 پروفایل و آمار", { callback_data: "ws:profile" })],
   ];
 
   if (params.isAdmin) {
@@ -692,11 +705,13 @@ export function buildRecoloredStickerKeyboard(
       ]]
     : [];
 
+  const compareRow = originKey ? [[btnGlass("🔍 مقایسه قبل / بعد", { callback_data: ("ws:compare:" + originKey).slice(0, 64) })]] : [];
   if (isGroup) {
     return {
       inline_keyboard: [
         themeRow,
         ...reportRow,
+        ...compareRow,
         [btnPrimary("🎨 استودیو", { url: studioUrl })],
       ],
     };
@@ -705,6 +720,7 @@ export function buildRecoloredStickerKeyboard(
     inline_keyboard: [
       themeRow,
       ...reportRow,
+      ...compareRow,
       [btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } })],
     ],
   };
@@ -755,6 +771,9 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم (حتی روی استیکر رنگ‌شده ➔ از نسخه اصلی!)",
     "• <code>/c</code> — اعمال تم گروه یا کد رنگ <code>/c #FF2E63</code>",
     "• <code>/r</code> — رنگ تصادفی هماهنگ با آناتومی همان کرکتر",
+    "• <code>/generate غروب آرام</code> — ساخت سه تم AI برای استیکر",
+    "• <code>/assistant رنگ بدنه را سردتر کن</code> — دستیار رنگ",
+    "• <code>/studio</code> و <code>/profile</code> — فضای شخصی و آمار (در پیوی)",
     "• <code>/pack</code> و <code>/grouppack</code> — اطلاعات پک و پک مشترک گروه",
     "",
     "<b>ادمین‌های گروه:</b>",
@@ -906,6 +925,23 @@ export function buildGroupQuickPickerKeyboard(
   };
 }
 
+export function buildUserStudioScreen(workspace: UserWorkspace, hasSource: boolean, persisted: boolean): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const lines = ["🗂️ <b>My Studio — فضای شخصی</b>", persisted ? "🔐 همگام‌سازی رمزنگاری‌شده فعال است." : "⚠️ ذخیره‌سازی فعلاً موقت است؛ GITHUB_TOKEN باید روی سرور تنظیم باشد.", "", "تم‌های ذخیره‌شده: <b>" + workspace.savedPalettes.length + "</b> از ۳۰", hasSource ? "می‌توانی تم‌ها را روی استیکر ریپلای‌شده اعمال کنی." : "برای اعمال تم، /studio را در پاسخ به یک استیکر متحرک بفرست."];
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  for (const item of workspace.savedPalettes.slice(0, 8)) {
+    rows.push([...(hasSource ? [btnSuccess("🎨 " + item.name.slice(0, 18), { callback_data: ("ws:applyid:" + item.id).slice(0, 64) })] : []), btnGlass("🗑", { callback_data: ("ws:del:" + item.id).slice(0, 64) })]);
+    lines.push("• <b>" + escapeHtml(item.name) + "</b> — " + escapeHtml(item.palette.body) + " / " + escapeHtml(item.palette.accent));
+  }
+  if (workspace.savedPalettes.length === 0) lines.push("", "هنوز تمی ذخیره نکرده‌ای. با /generate سه پیشنهاد بساز و دکمه «ذخیره» را بزن.");
+  rows.push([btnGlass("👤 پروفایل و آمار", { callback_data: "ws:profile" }), btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })]);
+  return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
+}
+
+export function buildUserProfileScreen(workspace: UserWorkspace, persisted: boolean): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  const last = workspace.history.length ? new Date(workspace.history[workspace.history.length - 1].at).toLocaleDateString("fa-IR") : "هنوز فعالیتی ثبت نشده";
+  const text = ["👤 <b>پروفایل TGS Color Studio</b>", persisted ? "🔐 داده‌های شخصی رمزنگاری‌شده همگام می‌شوند." : "⚠️ داده‌ها فعلاً موقت نگه‌داری می‌شوند.", "", "• تم‌های ساخته‌شده: <b>" + workspace.stats.generated + "</b>", "• درخواست‌های دستیار رنگ: <b>" + workspace.stats.assistant + "</b>", "• رنگ‌آمیزی‌های اعمال‌شده: <b>" + workspace.stats.applied + "</b>", "• تم‌های ذخیره‌شده: <b>" + workspace.stats.saved + "</b>", "", "• آخرین فعالیت: <code>" + last + "</code>"].join("\n");
+  return { text, replyMarkup: { inline_keyboard: [[btnPrimary("🗂️ باز کردن My Studio", { callback_data: "ws:open" })], [btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })]] } };
+}
 export function buildAdminHomeScreen(params: {
   templateCount: number;
   profileCount?: number;

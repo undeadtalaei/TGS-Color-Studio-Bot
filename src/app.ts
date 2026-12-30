@@ -1,5 +1,6 @@
-import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle } from "./fx.js";
+import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
+import { UserWorkspaceManager, type WorkspacePalette } from "./user-store.js";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AppEnv, GlobalTemplate, PackProfile, StickerOriginRecord, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
@@ -52,6 +53,8 @@ import {
   buildRecoloredStickerKeyboard,
   buildStickerActionKeyboard,
   buildTemplateDetailScreen,
+  buildUserStudioScreen,
+  buildUserProfileScreen,
   btnDanger,
   btnGlass,
   btnPrimary,
@@ -99,6 +102,7 @@ import {
   sendChatAction,
   sendMessage,
   sendSticker,
+  sendStickerByFileId,
   sendTgsDocument,
   setMyCommands,
   setTelegramMenuButton,
@@ -253,6 +257,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const msgLockMs = options.msgLockMs ?? 2500;
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
+  const userStore = new UserWorkspaceManager();
   const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; thumbImages: VisionImageInput[]; manualMode: boolean; visionNote?: string; updatedAt: number }>();
   const aiFeedbackDrafts = new Map<string, { profile: PackProfile; thumbImages: VisionImageInput[]; origin: StickerOriginRecord; updatedAt: number }>();
   const pendingAiFeedback = new Map<string, { originKey: string; updatedAt: number; expiresAt: number }>();
@@ -1054,6 +1059,39 @@ export function createApp(options: CreateAppOptions = {}) {
       return { ok: true, handled: "ai_unknown_pack", set_name: origin.setName || null, can_analyze: canAnalyze };
     };
 
+    const handlePaletteCommand = async (params: { chatId: number; threadId?: number; msg: TelegramMessage; arg: string; senderId: number; isGroup: boolean; botUsername: string; assistant: boolean }) => {
+      const targetMsg = extractTgsFileFromMessage(params.msg.reply_to_message) ? params.msg.reply_to_message! : extractTgsFileFromMessage(params.msg) ? params.msg : null;
+      const prompt = params.arg.trim().slice(0, 200);
+      if (!targetMsg || !prompt) {
+        const help = params.assistant ? "🎛 <b>Color Assistant</b>\n\nروی استیکر متحرک ریپلای کن و تغییر دلخواه را بنویس:\n<code>/assistant بدنه را سردتر و دورخط را تیره‌تر کن</code>" : "✨ <b>AI Theme Generator</b>\n\nروی استیکر متحرک ریپلای کن و حال‌وهوای تم را بنویس:\n<code>/generate غروب آرام کنار دریا</code>";
+        await sendMessage(env.BOT_TOKEN, params.chatId, help, undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId });
+        return { ok: true, handled: "palette_usage" };
+      }
+      if (params.isGroup) {
+        const settings = await groupStore.getSettings(env, params.chatId, params.msg.chat.title, fetchImpl);
+        if (!settings.enabled) return { ok: true, ignored: "group_disabled" };
+        if (settings.aiAdminsOnly !== false && !(await isGroupAdmin(env, params.chatId, params.senderId))) {
+          await sendMessage(env.BOT_TOKEN, params.chatId, "🛡 ساخت تم با AI در این گروه فقط برای ادمین‌ها فعال است.", undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId });
+          return { ok: true, handled: "palette_ai_forbidden" };
+        }
+        const wait = checkGroupUserCooldown(params.chatId, params.senderId, settings.cooldownSec * 1000);
+        if (wait > 0) return { ok: true, handled: "group_cooldown", retry_after: wait };
+      }
+      await sendChatAction(env.BOT_TOKEN, params.chatId, "typing", fetchImpl, params.threadId);
+      const palettes = await askVibePalettes(env, prompt, fetchImpl);
+      if (!palettes.length) { await sendMessage(env.BOT_TOKEN, params.chatId, "⚠️ فعلاً نتوانستم پالت مناسبی بسازم. کمی بعد دوباره امتحان کن.", undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId }); return { ok: false, handled: "palette_generation_failed" }; }
+      const rows = palettes.slice(0, 3).map((palette, index) => {
+        const hex = (value: string) => value.replace(/^#/, "").toUpperCase();
+        const encoded = [hex(palette.body), hex(palette.outline), hex(palette.accent), hex(palette.light)].join(":");
+        return [btnSuccess("🎨 اعمال " + (index + 1), { callback_data: ("ws:apply:" + encoded).slice(0, 64) }), btnGlass("💾 ذخیره", { callback_data: ("ws:save:" + encoded).slice(0, 64) })];
+      });
+      const lines = [params.assistant ? "🎛 <b>Color Assistant</b>" : "✨ <b>AI Theme Generator</b>", "درخواست: <i>" + escapeHtml(prompt) + "</i>", ""];
+      palettes.slice(0, 3).forEach((p, i) => lines.push((i + 1) + ". <b>" + escapeHtml(p.name) + "</b>\n   بدنه " + escapeHtml(p.body) + " · دورخط " + escapeHtml(p.outline) + "\n   اکسنت " + escapeHtml(p.accent) + " · نور " + escapeHtml(p.light)));
+      lines.push("", "برای دیدن نتیجه «اعمال» را بزن؛ برای نگه‌داری در فضای شخصی «ذخیره» را انتخاب کن.");
+      await userStore.recordActivity(env, params.senderId, params.assistant ? "assistant" : "generated", prompt, fetchImpl);
+      await sendMessage(env.BOT_TOKEN, params.chatId, lines.join("\n"), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: targetMsg.message_id, messageThreadId: params.threadId });
+      return { ok: true, handled: params.assistant ? "color_assistant_generated" : "ai_theme_generated", count: Math.min(3, palettes.length) };
+    };
     // ---- 1. Group Membership Welcome Card (my_chat_member) ----
     if (update.my_chat_member?.chat?.id) {
       const mcm = update.my_chat_member;
@@ -1795,6 +1833,63 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
 
+        if (data.startsWith("ws:")) {
+          const parts = data.split(":"); const action = parts[1] || "";
+          if (action === "compare") {
+            const original = stickerOriginsByKey.get(parts[2] || "") || resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message)?.origin;
+            const resultFileId = cq.message?.sticker?.file_id;
+            if (!original || !resultFileId) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "نسخه اصلی یا خروجی برای مقایسه پیدا نشد.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "compare_missing" }); }
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "مقایسه آماده شد ✓" }, fetchImpl);
+            await sendMessage(env.BOT_TOKEN, chatIdCb, "🔍 <b>BEFORE — نسخه اصلی</b>", undefined, fetchImpl, { messageThreadId: threadIdCb });
+            await sendStickerByFileId(env.BOT_TOKEN, { chatId: chatIdCb, fileId: original.fileId, emoji: original.emoji || "✨", messageThreadId: threadIdCb }, fetchImpl);
+            await sendMessage(env.BOT_TOKEN, chatIdCb, "✨ <b>AFTER — نسخه رنگ‌آمیزی‌شده</b>", undefined, fetchImpl, { messageThreadId: threadIdCb });
+            await sendStickerByFileId(env.BOT_TOKEN, { chatId: chatIdCb, fileId: resultFileId, emoji: cq.message?.sticker?.emoji || "✨", messageThreadId: threadIdCb }, fetchImpl);
+            return c.json({ ok: true, handled: "before_after_compare" });
+          }
+          if (action === "open" || action === "profile") {
+            if (isGroupCb) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "این بخش شخصی است؛ در پیوی /studio یا /profile را بفرست.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_private_only" }); }
+            const workspace = await userStore.getWorkspace(env, fromId, fetchImpl);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+            const screen = action === "open" ? buildUserStudioScreen(workspace, Boolean(extractTgsFileFromMessage(cq.message?.reply_to_message)), Boolean(env.GITHUB_TOKEN)) : buildUserProfileScreen(workspace, Boolean(env.GITHUB_TOKEN));
+            await sendOrEdit(chatIdCb, msgIdCb, screen, threadIdCb);
+            return c.json({ ok: true, handled: action === "open" ? "workspace_opened" : "profile_opened" });
+          }
+          if (action === "save") {
+            const hexes = parts.slice(2, 6);
+            if (hexes.length !== 4 || hexes.some((h) => !/^[0-9A-F]{6}$/.test(h))) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "پالت نامعتبر است.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_bad_palette" }); }
+            const palette: WorkspacePalette = { name: "تم شخصی " + hexes[0], body: "#" + hexes[0], outline: "#" + hexes[1], accent: "#" + hexes[2], light: "#" + hexes[3] };
+            const saved = await userStore.savePalette(env, fromId, palette, fetchImpl);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: saved.persisted ? "تم در My Studio ذخیره شد ✓" : "تم موقتاً ذخیره شد؛ همگام‌سازی سرور فعال نیست." }, fetchImpl);
+            return c.json({ ok: true, handled: "workspace_palette_saved", persisted: saved.persisted, palette_id: saved.saved.id });
+          }
+          if (action === "del") {
+            if (isGroupCb) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "حذف تم شخصی را در پیوی انجام بده.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_delete_private_only" }); }
+            const removed = await userStore.deletePalette(env, fromId, parts[2] || "", fetchImpl);
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: removed.removed ? "تم حذف شد ✓" : "تم پیدا نشد." }, fetchImpl);
+            const screen = buildUserStudioScreen(removed.workspace, Boolean(extractTgsFileFromMessage(cq.message?.reply_to_message)), removed.persisted);
+            await sendOrEdit(chatIdCb, msgIdCb, screen, threadIdCb);
+            return c.json({ ok: true, handled: "workspace_palette_deleted", removed: removed.removed });
+          }
+          if (action === "apply" || action === "applyid") {
+            let palette: WorkspacePalette | null = null;
+            if (action === "apply") { const hexes = parts.slice(2, 6); if (hexes.length === 4 && hexes.every((h) => /^[0-9A-F]{6}$/.test(h))) palette = { name: "تم سفارشی AI", body: "#" + hexes[0], outline: "#" + hexes[1], accent: "#" + hexes[2], light: "#" + hexes[3] }; }
+            else { const workspace = await userStore.getWorkspace(env, fromId, fetchImpl); const saved = workspace.savedPalettes.find((p) => p.id === parts[2]); if (saved) palette = saved.palette; }
+            const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
+            if (!palette || !source) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "برای اعمال تم، دستور را در پاسخ به یک استیکر متحرک اجرا کن.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_apply_missing_source" }); }
+            if (isGroupCb) {
+              const settings = await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl);
+              if (!settings.enabled || (settings.adminsOnly && !(await isGroupAdmin(env, chatIdCb, fromId)))) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "دسترسی رنگ‌آمیزی در این گروه محدود است.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_apply_forbidden" }); }
+              const wait = checkGroupUserCooldown(chatIdCb, fromId, settings.cooldownSec * 1000);
+              if (wait > 0) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "لطفاً " + wait + " ثانیه صبر کن." }, fetchImpl); return c.json({ ok: true, handled: "group_cooldown" }); }
+            }
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "در حال اعمال تم..." }, fetchImpl);
+            const botUsername = isGroupCb ? await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || "") : env.BOT_USERNAME || "";
+            const result = await executeInstantRecolor({ chatId: chatIdCb, threadId: threadIdCb, replyToMessageId: cq.message?.reply_to_message?.message_id || msgIdCb, targetFileId: source.origin.fileId, targetFileName: source.origin.fileName, emoji: source.origin.emoji || "✨", mode: "rainbow", fx: { palette: palette as VibePalette }, isGroup: isGroupCb, botUsername, setName: source.origin.profileSetName || source.origin.setName, origin: source.origin, originKey: source.originKey });
+            if (!result.ok) { await sendMessage(env.BOT_TOKEN, chatIdCb, "⚠️ اعمال این پالت روی استیکر ممکن نشد.", undefined, fetchImpl, { messageThreadId: threadIdCb }); return c.json({ ok: false, handled: "workspace_apply_failed" }); }
+            await userStore.recordActivity(env, fromId, "applied", palette.name, fetchImpl);
+            return c.json({ ok: true, handled: "workspace_palette_applied", label: result.label });
+          }
+        }
         if (data.startsWith("fx:") || data.startsWith("fxr:")) {
           const [kind, key, presetId] = data.split(":");
           const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
@@ -3011,6 +3106,14 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: true, handled: "grouppack_shown", set_name: gSettings.groupPack.name });
         }
 
+        if (cmd === "generate" || cmd === "assistant") {
+          const result = await handlePaletteCommand({ chatId, threadId, msg, arg, senderId, isGroup: true, botUsername: resolvedBot, assistant: cmd === "assistant" });
+          return c.json(result);
+        }
+        if (cmd === "studio" || cmd === "mystudio" || cmd === "profile") {
+          await sendMessage(env.BOT_TOKEN, chatId, "🗂️ فضای شخصی و آمار فقط در پیوی ربات نمایش داده می‌شود.", { inline_keyboard: [[btnPrimary("↗️ باز کردن پیوی ربات", { url: TME_BASE + "/" + resolvedBot + "?start=" + (cmd === "profile" ? "profile" : "studio") })]] }, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+          return c.json({ ok: true, handled: "workspace_dm_link" });
+        }
         if (cmd === "ai" || cmd === "theme" || cmd === "تم") {
           const aiRes = await handleAiCommand({
             chatId,
@@ -3261,6 +3364,23 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
+      if (privCmd && (privCmd.cmd === "generate" || privCmd.cmd === "assistant")) {
+        const result = await handlePaletteCommand({ chatId, msg, arg: privCmd.arg, senderId, isGroup: false, botUsername: env.BOT_USERNAME || "", assistant: privCmd.cmd === "assistant" });
+        return c.json(result);
+      }
+      if (privCmd && (privCmd.cmd === "studio" || privCmd.cmd === "mystudio")) {
+        const workspace = await userStore.getWorkspace(env, senderId, fetchImpl);
+        const source = extractTgsFileFromMessage(msg.reply_to_message);
+        const screen = buildUserStudioScreen(workspace, Boolean(source), Boolean(env.GITHUB_TOKEN));
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, { replyToMessageId: source ? msg.reply_to_message!.message_id : msg.message_id });
+        return c.json({ ok: true, handled: "workspace_opened" });
+      }
+      if (privCmd && privCmd.cmd === "profile") {
+        const workspace = await userStore.getWorkspace(env, senderId, fetchImpl);
+        const screen = buildUserProfileScreen(workspace, Boolean(env.GITHUB_TOKEN));
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl, { replyToMessageId: msg.message_id });
+        return c.json({ ok: true, handled: "profile_opened" });
+      }
       if (privCmd && (privCmd.cmd === "ai" || privCmd.cmd === "theme" || privCmd.cmd === "تم")) {
         const aiRes = await handleAiCommand({
           chatId,
@@ -3485,6 +3605,13 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const startDeepMatch = text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+pack_([A-Za-z][A-Za-z0-9_]{2,63})$/i);
+      const workspaceStart = /^\/start(?:@[A-Za-z0-9_]+)?\s+(studio|profile)$/i.exec(text);
+      if (workspaceStart) {
+        const workspace = await userStore.getWorkspace(env, senderId, fetchImpl);
+        const screen = workspaceStart[1].toLowerCase() === "profile" ? buildUserProfileScreen(workspace, Boolean(env.GITHUB_TOKEN)) : buildUserStudioScreen(workspace, false, Boolean(env.GITHUB_TOKEN));
+        await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
+        return c.json({ ok: true, handled: "workspace_deep_link" });
+      }
       if (/^\/help(\s|@|$)/i.test(text)) {
         const screen = buildHelpScreen(launchUrl);
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);

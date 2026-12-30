@@ -67,6 +67,7 @@ import {
 import { GroupSettingsManager } from "./group-store.js";
 import { PackProfileManager } from "./pack-store.js";
 import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey,
+  clearVisionCacheForPack,
   hasConfiguredVisionProvider, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,

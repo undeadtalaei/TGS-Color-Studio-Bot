@@ -372,6 +372,19 @@ async function tryOpenRouterVision(params: {
   return { ok: false, model: "openrouter", error: lastErr };
 }
 
+
+export function clearVisionCacheForPack(setName?: string | null): number {
+  const normalizedSet = (setName || "").trim().toLowerCase();
+  let removed = 0;
+  for (const [key, entry] of visionCacheByKey.entries()) {
+    if (!normalizedSet || key.toLowerCase().includes(normalizedSet) || (entry.characterNameFa || "").toLowerCase().includes(normalizedSet)) {
+      visionCacheByKey.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function hasConfiguredVisionProvider(env: AppEnv): boolean {
   return hasConfiguredGeminiKey(env) || Boolean((env.OPENROUTER_API_KEY || "").trim());
 }

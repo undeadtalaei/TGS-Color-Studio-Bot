@@ -1,6 +1,7 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 ## 2026-12-30
+- UI simplified: shorter home/help texts, 2-column sticker keyboard (delete-analysis moved out; use /packs), shorter command menus. All commands still work.
 - Vision AI: per key+model quota cooldown, next-model fallback, 30s total budget, OpenRouter fallback and AI_PROVIDER_ORDER honoured.
 - Pack fingerprint matching fixed (hex offsets).
 - Groups: anonymous admins, `/تم`, cooldown 0, clearer errors for /addtogroup and missing default theme.

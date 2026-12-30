@@ -48,19 +48,12 @@ export function btnGlass(
 }
 
 export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
-  { command: "start", description: "منوی اصلی و ورود به استودیو" },
-  { command: "ai", description: "تغییر رنگ هوشمند با ۱۲ تم اختصاصی یا تحلیل AI" },
-  { command: "generate", description: "ساخت سه تم با AI از توضیح متنی (ریپلای)" },
-  { command: "assistant", description: "دستیار AI برای هدایت رنگ‌ها (ریپلای)" },
-  { command: "studio", description: "کتابخانه تم‌ها و تاریخچه شخصی" },
-  { command: "profile", description: "پروفایل و آمار فعالیت" },
-  { command: "templates", description: "گالری تم‌های اختصاصی پک‌ها" },
-  { command: "help", description: "راهنمای سریع کار با ربات" },
-  { command: "myid", description: "نمایش شناسه عددی تلگرام" },
-  { command: "fx", description: "منوی افکت‌های متحرک و وایب (ریپلای)" },
-  { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
-  { command: "disco", description: "استیکر دیسکو با پرش رنگ (ریپلای)" },
-  { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
+  { command: "start", description: "شروع" },
+  { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
+  { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
+  { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
+  { command: "studio", description: "تم‌های من" },
+  { command: "help", description: "راهنما" },
 ];
 
 export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
@@ -71,23 +64,11 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
-  { command: "ai", description: "انتخاب از ۱۲ تم اختصاصی یا تحلیل پک با AI (ریپلای)" },
-  { command: "generate", description: "ساخت تم AI از توضیح متنی (ریپلای)" },
-  { command: "assistant", description: "دستیار رنگ AI (ریپلای)" },
-  { command: "studio", description: "ورود به فضای شخصی در پیوی" },
-  { command: "profile", description: "آمار شخصی در پیوی" },
-  { command: "c", description: "اعمال سریع تم گروه، نام تم یا #HEX (ریپلای)" },
-  { command: "r", description: "تغییر رنگ تصادفی طبیعی روی نسخه اصلی (ریپلای)" },
-  { command: "pack", description: "اطلاعات پک و ورود به استودیو" },
-  { command: "grouppack", description: "مشاهده و افزودن پک مشترک گروه" },
-  { command: "addtogroup", description: "افزودن استیکر به پک گروه (ادمین)" },
-  { command: "settheme", description: "تنظیم تم پیش‌فرض گروه (ادمین)" },
-  { command: "gsettings", description: "پنل تنظیمات گروه و دسترسی AI (ادمین)" },
-  { command: "help", description: "راهنمای سریع در گروه" },
-  { command: "fx", description: "منوی افکت‌های متحرک و وایب (ریپلای)" },
-  { command: "rainbow", description: "استیکر رنگین‌کمون متحرک (ریپلای)" },
-  { command: "disco", description: "استیکر دیسکو با پرش رنگ (ریپلای)" },
-  { command: "vibe", description: "رنگ‌آمیزی از روی حس‌وحال، مثلاً /vibe غروب دریا" },
+  { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
+  { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
+  { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
+  { command: "gsettings", description: "تنظیمات گروه (ادمین)" },
+  { command: "help", description: "راهنما" },
 ];
 
 /** In Telegram groups/supergroups, web_app buttons are rejected (BUTTON_TYPE_INVALID); always use url there. */
@@ -311,32 +292,19 @@ export function buildHomeScreen(params: {
   profileCount?: number;
   isAdmin: boolean;
 }): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
-  const packBadge = params.profileCount && params.profileCount > 0 ? params.profileCount : 2;
-  const tplBadge = params.templateCount > 0 ? params.templateCount : 24;
   const text = [
     "✨ <b>TGS Color Studio</b>",
-    "<i>استودیو هوشمند رنگ‌آمیزی استیکر متحرک (.tgs) با آناتومی AI</i>",
     "",
-    "• هر <b>استیکر متحرک</b> یا <b>لینک پک</b> را بفرست تا با ۱۲ تم اختصاصی همان کرکتر رنگش کنم.",
-    `• 🧠 پک‌های شناخته‌شده: <b>${packBadge}</b>  ·  🎨 تم‌های اختصاصی: <b>${tplBadge}</b>`,
-    "• <code>/generate غروب آرام</code> سه پیشنهاد تم AI می‌سازد؛ با <code>/assistant</code> هم رنگ‌ها را دقیق‌تر هدایت کن.",
-    "• <code>/studio</code> کتابخانه شخصی و <code>/profile</code> آمار فعالیت را باز می‌کند.",
-    "• خروجی‌ها دکمه مقایسه نسخه اصلی و نتیجه دارند.",
-    "• روی هر استیکر (حتی رنگ‌شده!) ریپلای کن <code>/ai</code> تا همیشه از روی <b>نسخه اصلی</b> رنگ شود.",
+    "یک <b>استیکر متحرک</b> بفرست، بقیه‌اش با دکمه‌ها.",
   ].join("\n");
 
   const rows: TelegramInlineKeyboardButton[][] = [
-    [btnPrimary("🎨 باز کردن استودیو", { web_app: { url: params.launchUrl } })],
-    [btnSuccess("🦆 تست سریع با پک اردک (UtyaDuck)", { web_app: { url: params.duckUrl } })],
+    [btnPrimary("🎨 استودیو", { web_app: { url: params.launchUrl } })],
     [
-      btnGlass(`🗂️ گالری تم‌ها (${tplBadge})`, { callback_data: "nav:ducks:all:0" }),
-      btnGlass("📦 پک‌های محبوب", { callback_data: "nav:packs" }),
+      btnSuccess("🗂️ تم‌ها", { callback_data: "nav:ducks:all:0" }),
+      btnGlass("⭐ تم‌های من", { callback_data: "ws:open" }),
     ],
-    [
-      btnGlass("🔎 اشتراک Inline", { switch_inline_query: "" }),
-      btnGlass("❓ راهنما", { callback_data: "nav:help" }),
-    ],
-    [btnSuccess("🗂️ My Studio", { callback_data: "ws:open" }), btnGlass("👤 پروفایل و آمار", { callback_data: "ws:profile" })],
+    [btnGlass("❓ راهنما", { callback_data: "nav:help" })],
   ];
 
   if (params.isAdmin) {
@@ -351,16 +319,11 @@ export function buildHelpScreen(launchUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "❓ <b>راهنمای سریع TGS Color Studio</b>",
+    "❓ <b>راهنما</b>",
     "",
-    "<b>۱. رنگ‌آمیزی هوشمند با ۱۲ تم اختصاصی</b>",
-    "روی هر استیکر متحرک ریپلای کن <code>/ai</code> تا تمام ۱۲ تم اختصاصی آن کرکتر باز شود، یا مستقیم بنویس <code>/ai سایبرپانک</code>.",
-    "",
-    "<b>۲. تغییر رنگ بدون افت کیفیت (Source-of-Truth)</b>",
-    "حتی اگر روی استیکرِ ازپیش‌رنگ‌شده ریپلای بزنی و تم دیگری بخواهی، ربات خودکار سراغ <b>نسخه خام اصلی</b> می‌رود.",
-    "",
-    "<b>۳. یادگیری پک‌های جدید در گروه و پی‌وی</b>",
-    "اگر استیکر ناشناخته باشد، دکمه <b>🧠 تحلیل با AI</b> می‌آید تا دقیقاً همان ۱۲ تم استاندارد را مخصوص آن کرکتر بسازد.",
+    "۱. استیکر متحرک بفرست.",
+    "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
+    "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
   ].join("\n");
 
   return {
@@ -690,38 +653,16 @@ export function buildRecoloredStickerKeyboard(
   originKey?: string
 ): TelegramInlineKeyboardMarkup {
   const randCb = originKey ? `rc:orig:${originKey}:random` : "rc:random";
-  const themeRow: TelegramInlineKeyboardButton[] = [
-    btnSuccess("🎲 رندوم بعدی", { callback_data: randCb }),
-    ...(isGroup ? [] : [btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${originKey}`.slice(0, 64) })]),
-  ];
-  if (originKey) {
-    themeRow.push(btnGlass("🎨 تغییر تم", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }));
+  const studio = btnPrimary("✏️ استودیو", isGroup ? { url: studioUrl } : { web_app: { url: studioUrl } });
+  if (!originKey) {
+    return { inline_keyboard: [[btnSuccess("🎲 رنگ دیگه", { callback_data: randCb }), studio]] };
   }
-
-  const reportRow = originKey
-    ? [[
-        btnGlass("🎇 افکت‌ها", { callback_data: `fx:${originKey}` }),
-        btnGlass("🚩 رنگ اشتباه", { callback_data: `rep:${originKey}`.slice(0, 64) }),
-      ]]
-    : [];
-
-  const compareRow = originKey ? [[btnGlass("🔍 مقایسه قبل / بعد", { callback_data: ("ws:compare:" + originKey).slice(0, 64) })]] : [];
-  if (isGroup) {
-    return {
-      inline_keyboard: [
-        themeRow,
-        ...reportRow,
-        ...compareRow,
-        [btnPrimary("🎨 استودیو", { url: studioUrl })],
-      ],
-    };
-  }
+  const cb = (value: string) => ({ callback_data: value.slice(0, 64) });
   return {
     inline_keyboard: [
-      themeRow,
-      ...reportRow,
-      ...compareRow,
-      [btnPrimary("🎨 ویرایش در استودیو", { web_app: { url: studioUrl } })],
+      [btnSuccess("🎲 رنگ دیگه", { callback_data: randCb }), btnGlass("🎨 تم‌ها", cb(`ai:menu:${originKey}`))],
+      [btnGlass("🎇 افکت‌ها", cb(`fx:${originKey}`)), btnGlass("🔍 قبل / بعد", cb(`ws:compare:${originKey}`))],
+      [studio, btnGlass("🚩 گزارش", cb(`rep:${originKey}`))],
     ],
   };
 }
@@ -731,18 +672,9 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "✨ <b>TGS Color Studio به گروه اضافه شد</b>",
-    "<i>حالت ضداسپم فعال است — فقط روی دستورات صریح پاسخ می‌دهم.</i>",
+    "✨ <b>TGS Color Studio</b> آماده است",
     "",
-    "<b>دستورات اعضای گروه (با ریپلای روی استیکر متحرک .tgs):</b>",
-    "• <code>/ai</code> — منوی ۱۲ تم اختصاصی پک (یا تحلیل پک جدید با AI)",
-    "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم روی نسخه خام اصلی",
-    "• <code>/c</code> یا <code>/c #FF2E63</code> — تم پیش‌فرض گروه یا کد رنگ دلخواه",
-    "• <code>/r</code> — رنگ تصادفی هماهنگ بدون نشت رنگ پک‌های دیگر",
-    "",
-    "<b>مدیریت گروه (ادمین‌ها):</b>",
-    "• <code>/settheme سایبرپانک</code> · <code>/addtogroup</code> · <code>/gsettings</code>",
-    "• اگر تحلیل AI اشتباه بود، در کارت نتیجه روی <b>اصلاح تحلیل با متن</b> بزن و توضیح بده.",
+    "روی یک استیکر متحرک ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
   ].join("\n");
 
   return {
@@ -764,22 +696,13 @@ export function buildGroupHelpScreen(studioUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "🎨 <b>راهنمای TGS Color Studio در گروه</b>",
+    "❓ <b>راهنمای گروه</b> (ریپلای روی استیکر متحرک)",
     "",
-    "روی هر <b>استیکر متحرک (.tgs)</b> ریپلای کن:",
-    "• <code>/ai</code> — نمایش ۱۲ تم اختصاصی پک یا تحلیل پک جدید با AI",
-    "• <code>/ai سایبرپانک</code> — اعمال مستقیم تم (حتی روی استیکر رنگ‌شده ➔ از نسخه اصلی!)",
-    "• <code>/c</code> — اعمال تم گروه یا کد رنگ <code>/c #FF2E63</code>",
-    "• <code>/r</code> — رنگ تصادفی هماهنگ با آناتومی همان کرکتر",
-    "• <code>/generate غروب آرام</code> — ساخت سه تم AI برای استیکر",
-    "• <code>/assistant رنگ بدنه را سردتر کن</code> — دستیار رنگ",
-    "• <code>/studio</code> و <code>/profile</code> — فضای شخصی و آمار (در پیوی)",
-    "• <code>/pack</code> و <code>/grouppack</code> — اطلاعات پک و پک مشترک گروه",
+    "• <code>/ai</code> تم‌ها",
+    "• <code>/fx</code> افکت‌ها",
+    "• <code>/vibe غروب دریا</code> تم دلخواه",
     "",
-    "<b>ادمین‌های گروه:</b>",
-    "• <code>/settheme سایبرپانک</code> (یا <code>/settheme off</code>)",
-    "• <code>/addtogroup</code> · <code>/gsettings</code>",
-    "• اگر AI بخشی از استیکر را اشتباه شناخت، از دکمه <b>اصلاح تحلیل با متن</b> در نتیجه استفاده کن.",
+    "ادمین‌ها: <code>/gsettings</code> · <code>/settheme</code> · <code>/addtogroup</code>",
   ].join("\n");
 
   return {
@@ -902,6 +825,17 @@ export function buildGroupQuickPickerKeyboard(
   const cb = (slug: string, legacy: string) =>
     originKey ? `ai:tpl:${originKey}:${slug}`.slice(0, 64) : `rc:${legacy}`;
   const rndCb = originKey ? `ai:rnd:${originKey}`.slice(0, 64) : "rc:random";
+  if (originKey) {
+    return {
+      inline_keyboard: [
+        [
+          btnSuccess("🎲 تصادفی", { callback_data: rndCb }),
+          btnGlass("🎨 تم‌ها", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }),
+        ],
+        [btnPrimary("✏️ استودیو", { url: studioUrl }), btnGlass("✖️ بستن", { callback_data: "nav:close" })],
+      ],
+    };
+  }
   return {
     inline_keyboard: [
       [

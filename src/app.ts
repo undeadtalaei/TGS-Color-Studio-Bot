@@ -4490,7 +4490,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
         return recolorLottieRandom(lottie, undefined, profile).lottie;
       },
-      { fetchImpl, maxJobsPerTick: 2, appendBatchSize: 3, stepBudgetMs: 22_000 }
+      { fetchImpl, maxJobsPerTick: 2, appendBatchSize: 10, preparationConcurrency: 6, stepBudgetMs: 22_000 }
     );
 
     return c.json({ ok: true, summary });

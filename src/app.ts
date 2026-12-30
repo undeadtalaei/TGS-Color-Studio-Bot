@@ -973,8 +973,7 @@ export function createApp(options: CreateAppOptions = {}) {
           if (res.ok) {
             return { ok: true, handled: "ai_direct_recolor", label: res.label, bytes: res.bytes, set_name: knownProfile.setName };
           }
-          if (isPackForgotten(knownProfile?.setName || origin.setName, originKey)) { /* forgotten -> treat as unknown */ }
-        const picker = buildAiKnownPackPickerScreen({
+          const picker = buildAiKnownPackPickerScreen({
             profile: knownProfile,
             originKey,
             studioUrl,

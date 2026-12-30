@@ -1459,6 +1459,15 @@ export function createApp(options: CreateAppOptions = {}) {
                 activeOrigin.setName ? activeOrigin.setName : { fileId: activeOrigin.fileId, fileName: activeOrigin.fileName }
               );
 
+          if (action === "clr") {
+            const removed = clearVisionCacheForPack(activeOrigin.setName || activeOriginKey);
+            await safeAnswerCallback(cq.id, {
+              text: removed > 0 ? "تحلیل کش‌شده پک حذف شد." : "تحلیل کش‌شده‌ای برای این پک ثبت نشده بود.",
+              showAlert: true,
+            });
+            return c.json({ ok: true, handled: "ai_clear_analysis", removed });
+          }
+
           if (action === "menu") {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
             const knownProf = await resolveProfileForOrigin(activeOrigin);

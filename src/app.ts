@@ -847,7 +847,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       let visionNote: string | undefined;
       if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
-        const vRes = await analyzePackWithVision({
+        const vRes = await return analyzePackWithVision({
           env,
           profile: analyzed,
           images: thumbImages,
@@ -946,7 +946,8 @@ export function createApp(options: CreateAppOptions = {}) {
         ? buildGroupStudioUrl(params.botUsername, env, origin.setName ? `pack_${origin.setName}` : "studio")
         : buildMiniAppLink(miniAppBase, apiOrigin, origin.setName ? origin.setName : { fileId: origin.fileId, fileName: origin.fileName });
 
-      const knownProfile = await resolveProfileForOrigin(origin);
+      const _kp = await resolveProfileForOrigin(origin);
+      const knownProfile = isPackForgotten(_kp?.setName || origin.setName, originKey) ? null : _kp;
       const requestedRec = params.arg ? findCanonicalRecipeMatch(params.arg) : null;
 
       if (knownProfile) {
@@ -972,7 +973,8 @@ export function createApp(options: CreateAppOptions = {}) {
           if (res.ok) {
             return { ok: true, handled: "ai_direct_recolor", label: res.label, bytes: res.bytes, set_name: knownProfile.setName };
           }
-          const picker = buildAiKnownPackPickerScreen({
+          if (isPackForgotten(knownProfile?.setName || origin.setName, originKey)) { /* forgotten -> treat as unknown */ }
+        const picker = buildAiKnownPackPickerScreen({
             profile: knownProfile,
             originKey,
             studioUrl,
@@ -1475,19 +1477,10 @@ export function createApp(options: CreateAppOptions = {}) {
                 chatIdCb,
                 cq.message.message_id,
                 [
-                  `🧩 <b>${escapeHtml(activeOrigin.title || setName || "پک استیکر")}</b>`,
+                  `🧩 <b>${escapeHtml(setName || "پک استیکر")}</b>`,
                   "تحلیل قبلی حذف شد — این پک اکنون <b>ناشناس</b> است.",
-                  "برای تحلیل از اول با هوش مصنوعی، دکمه زیر را بزن:",
+                  "برای تحلیل از اول با هوش مصنوعی، دوباره روی استیکر ریپلای کن و /ai بزن.",
                 ].join("\n"),
-                {
-                  inline_keyboard: [
-                    [
-                      btnPrimary("🤖 تحلیل تازه با AI", {
-                        callback_data: `ai:analyze:${activeOriginKey || setName}`.slice(0, 64),
-                      }),
-                    ],
-                  ],
-                },
                 fetchImpl
               ).catch(() => undefined);
             }
@@ -1500,7 +1493,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (action === "menu") {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
-            const _rawKnownProf = await resolveProfileForOrigin(activeOrigin); const knownProf = isPackForgotten(activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
+            const _kp = await resolveProfileForOrigin(activeOrigin);
+            const knownProf = isPackForgotten(_kp?.setName || activeOrigin.setName, activeOriginKey) ? null : _kp;
             if (knownProf) {
               const screen = buildAiKnownPackPickerScreen({
                 profile: knownProf,
@@ -3150,7 +3144,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const packNameLow = pack.name.trim().toLowerCase();
       const pvOriginResolved = hasDirectTgsMessage ? resolveStickerOrigin(chatId, msg) : null;
       const pvOriginKey = pvOriginResolved?.originKey;
-      const _rawKnownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null); const knownProf = isPackForgotten(activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
+      const knownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null);
       let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
       if (hasDirectTgsMessage) {
         const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({

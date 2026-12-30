@@ -252,6 +252,8 @@ export function createApp(options: CreateAppOptions = {}) {
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
   const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; thumbImages: VisionImageInput[]; manualMode: boolean; visionNote?: string; updatedAt: number }>();
+  const aiFeedbackDrafts = new Map<string, { profile: PackProfile; thumbImages: VisionImageInput[]; origin: StickerOriginRecord; updatedAt: number }>();
+  const pendingAiFeedback = new Map<string, { originKey: string; updatedAt: number; expiresAt: number }>();
   const userGroupCooldowns = new Map<string, number>();
   const msgActionLocks = new Map<string, number>();
   const groupAdminCache = new Map<string, { ok: boolean; until: number }>();
@@ -1467,6 +1469,42 @@ export function createApp(options: CreateAppOptions = {}) {
                 activeOrigin.setName ? activeOrigin.setName : { fileId: activeOrigin.fileId, fileName: activeOrigin.fileName }
               );
 
+          if (action === "feedback") {
+            const feedbackDraft = aiFeedbackDrafts.get(`${chatIdCb}:${activeOriginKey}`);
+            if (!feedbackDraft || feedbackDraft.thumbImages.length === 0) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: "تصویر نمونه برای اصلاح در دسترس نیست؛ دوباره روی استیکر /ai را اجرا کن.", showAlert: true },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "ai_feedback_unavailable" });
+            }
+            if (isGroupCb && gSettings?.aiAdminsOnly !== false && !(await isGroupAdmin(env, chatIdCb, fromId))) {
+              await answerCallbackQuery(
+                env.BOT_TOKEN,
+                { callbackQueryId: cq.id, text: "اصلاح تحلیل AI در این گروه فقط برای ادمین‌ها فعال است.", showAlert: true },
+                fetchImpl
+              );
+              return c.json({ ok: true, handled: "ai_feedback_forbidden" });
+            }
+            if (pendingAiFeedback.size > 100) pendingAiFeedback.clear();
+            pendingAiFeedback.set(`${chatIdCb}:${fromId}`, {
+              originKey: activeOriginKey,
+              updatedAt: feedbackDraft.updatedAt,
+              expiresAt: Date.now() + 10 * 60_000,
+            });
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "✍️ منتظر توضیح شما هستم" }, fetchImpl);
+            await sendMessage(
+              env.BOT_TOKEN,
+              chatIdCb,
+              "✍️ <b>بازخورد اصلاح تحلیل AI</b>\n\nدقیق بنویس AI کدام بخش استیکر را اشتباه تشخیص داده و نقش یا رنگ درستش چیست. مثلاً: «قسمت زرد نوک است، نه بدنه».\n\nاین پیام را Reply کن و توضیحت را بفرست. برای لغو: <code>/cancel</code>.",
+              { force_reply: true, input_field_placeholder: "توضیح اصلاح تحلیل را بنویس…" },
+              fetchImpl,
+              { replyToMessageId: msgIdCb, messageThreadId: threadIdCb }
+            );
+            return c.json({ ok: true, handled: "ai_feedback_prompted" });
+          }
+
           if (action === "clr") {
             // Pack analyses are shared by every chat, so only bot admins may delete them.
             if (!cbIsAdmin) {
@@ -1482,6 +1520,12 @@ export function createApp(options: CreateAppOptions = {}) {
               await packStore.deleteProfile(env, known.id, fetchImpl);
             }
             const removed = clearVisionCacheForPack(setName, activeOriginKey);
+            aiFeedbackDrafts.delete(`${chatIdCb}:${activeOriginKey}`);
+            for (const [pendingKey, pending] of pendingAiFeedback.entries()) {
+              if (pendingKey.startsWith(`${chatIdCb}:`) && pending.originKey === activeOriginKey) {
+                pendingAiFeedback.delete(pendingKey);
+              }
+            }
             markPackForgotten(activeOrigin.setName);
             activeOrigin.profileSetName = undefined;
             await safeAnswerCallback(cq.id, { text: "تحلیل حذف شد ✓" });
@@ -1575,7 +1619,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
             // The profile file is public: do not record which group member asked.
             const learnedBy = "group";
-            const { profile: analyzedProf, visionNote } = await analyzePackForAdmin({
+            const { profile: analyzedProf, visionNote, thumbImages } = await analyzePackForAdmin({
               setName: activeOrigin.setName,
               singleFileId: activeOrigin.setName ? undefined : activeOrigin.fileId,
               singleFileName: activeOrigin.fileName,
@@ -1592,6 +1636,13 @@ export function createApp(options: CreateAppOptions = {}) {
             unmarkPackForgotten(activeOrigin.setName, activeOriginKey);
             unmarkPackForgotten(savedProf.setName);
             activeOrigin.profileSetName = savedProf.setName;
+            if (aiFeedbackDrafts.size > 80) aiFeedbackDrafts.clear();
+            aiFeedbackDrafts.set(`${chatIdCb}:${activeOriginKey}`, {
+              profile: savedProf,
+              thumbImages,
+              origin: { ...activeOrigin },
+              updatedAt: Date.now(),
+            });
 
             const specialized = generateSpecializedTemplatesForPack(savedProf, learnedBy);
             if (env.GITHUB_TOKEN) {
@@ -2289,6 +2340,110 @@ export function createApp(options: CreateAppOptions = {}) {
       const senderIsAdmin = isAdminUser(env, senderId);
       const launchUrl = buildMiniAppLink(miniAppBase, apiOrigin);
       const duckUrl = buildMiniAppLink(miniAppBase, apiOrigin, "UtyaDuck");
+
+      const feedbackKey = `${chatId}:${senderId}`;
+      const pendingFeedback = pendingAiFeedback.get(feedbackKey);
+      const isFeedbackReply = Boolean(
+        msg.reply_to_message?.from?.is_bot &&
+        (msg.reply_to_message.text || "").includes("بازخورد اصلاح تحلیل AI")
+      );
+      if (pendingFeedback && (text === "/cancel" || text.toLowerCase() === "لغو")) {
+        pendingAiFeedback.delete(feedbackKey);
+        await sendMessage(env.BOT_TOKEN, chatId, "درخواست اصلاح تحلیل لغو شد.", undefined, fetchImpl, {
+          replyToMessageId: msg.message_id,
+          messageThreadId: threadId,
+        });
+        return c.json({ ok: true, handled: "ai_feedback_cancelled" });
+      }
+      if (pendingFeedback && isFeedbackReply && text && !msg.sticker && !msg.document) {
+        pendingAiFeedback.delete(feedbackKey);
+        if (Date.now() > pendingFeedback.expiresAt) {
+          await sendMessage(env.BOT_TOKEN, chatId, "مهلت این درخواست تمام شده؛ دوباره دکمه اصلاح تحلیل را بزن.", undefined, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "ai_feedback_expired" });
+        }
+        const feedbackDraft = aiFeedbackDrafts.get(`${chatId}:${pendingFeedback.originKey}`);
+        if (!feedbackDraft || feedbackDraft.updatedAt !== pendingFeedback.updatedAt) {
+          await sendMessage(env.BOT_TOKEN, chatId, "این تحلیل دیگر به‌روز نیست؛ دوباره روی استیکر /ai را اجرا کن و بازخوردت را بفرست.", undefined, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: true, handled: "ai_feedback_stale" });
+        }
+        if (inGroup) {
+          const currentGroupSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+          const isCurrentGroupAdmin = msg.sender_chat?.id === chatId || (await isGroupAdmin(env, chatId, senderId));
+          if ((currentGroupSettings.adminsOnly || currentGroupSettings.aiAdminsOnly !== false) && !isCurrentGroupAdmin) {
+            await sendMessage(env.BOT_TOKEN, chatId, "⛔️ دسترسی اصلاح تحلیل AI در این گروه فقط برای ادمین‌ها فعال است.", undefined, fetchImpl, {
+              replyToMessageId: msg.message_id,
+              messageThreadId: threadId,
+            });
+            return c.json({ ok: true, handled: "ai_feedback_reply_forbidden" });
+          }
+        }
+        await sendChatAction(env.BOT_TOKEN, chatId, "typing", fetchImpl, threadId);
+        const feedbackText = text.slice(0, 1600);
+        const revised = await analyzePackWithVision({
+          env,
+          profile: feedbackDraft.profile,
+          images: feedbackDraft.thumbImages,
+          isIsolatedColorMap: false,
+          correctionText: feedbackText,
+          fetchImpl,
+        });
+        if (!revised.ok) {
+          await sendMessage(env.BOT_TOKEN, chatId, `⚠️ اصلاح AI انجام نشد: <i>${escapeHtml(revised.error || "خطای سرویس بینایی")}</i>\n\nمی‌توانی دوباره دکمه اصلاح تحلیل را بزنی و تلاش کنی.`, undefined, fetchImpl, {
+            replyToMessageId: msg.message_id,
+            messageThreadId: threadId,
+          });
+          return c.json({ ok: false, handled: "ai_feedback_failed", reason: revised.reason });
+        }
+        let correctedProfile = revised.profile;
+        let feedbackSaveNote: string | undefined;
+        try {
+          correctedProfile = (await packStore.upsertProfile(env, correctedProfile, fetchImpl)).profile;
+        } catch {
+          feedbackSaveNote = "ذخیره دائمی تحلیل انجام نشد؛ نتیجه فعلاً در همین نشست نمایش داده می‌شود.";
+        }
+        unmarkPackForgotten(correctedProfile.setName, pendingFeedback.originKey);
+        feedbackDraft.profile = correctedProfile;
+        feedbackDraft.updatedAt = Date.now();
+        feedbackDraft.origin.profileSetName = correctedProfile.setName;
+        const correctedTemplates = generateSpecializedTemplatesForPack(correctedProfile, "group");
+        if (env.GITHUB_TOKEN) {
+          try {
+            await upsertGlobalTemplatesBatch(
+              env,
+              correctedTemplates,
+              `fix(ai): apply user feedback to ${correctedProfile.setName}`,
+              fetchImpl
+            );
+          } catch {
+            feedbackSaveNote = [feedbackSaveNote, "همگام‌سازی تم‌های اختصاصی انجام نشد."].filter(Boolean).join(" ");
+          }
+        }
+        const feedbackBotUsername = inGroup
+          ? await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || "")
+          : env.BOT_USERNAME || "";
+        const feedbackStudioUrl = inGroup
+          ? buildGroupStudioUrl(feedbackBotUsername, env, feedbackDraft.origin.setName ? `pack_${feedbackDraft.origin.setName}` : "studio")
+          : buildMiniAppLink(miniAppBase, apiOrigin, feedbackDraft.origin.setName || { fileId: feedbackDraft.origin.fileId, fileName: feedbackDraft.origin.fileName });
+        const feedbackScreen = buildAiKnownPackPickerScreen({
+          profile: correctedProfile,
+          originKey: pendingFeedback.originKey,
+          studioUrl: feedbackStudioUrl,
+          isGroup: inGroup,
+          justLearned: true,
+          visionNote: ["اصلاح AI بر اساس توضیح شما اعمال شد.", feedbackSaveNote].filter(Boolean).join(" "),
+        });
+        await sendMessage(env.BOT_TOKEN, chatId, feedbackScreen.text, feedbackScreen.replyMarkup, fetchImpl, {
+          replyToMessageId: msg.message_id,
+          messageThreadId: threadId,
+        });
+        return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
+      }
 
       // ==== A. GROUP & SUPERGROUP ZERO-SPAM HANDLER ====
       if (inGroup) {

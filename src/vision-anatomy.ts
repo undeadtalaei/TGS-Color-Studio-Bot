@@ -386,6 +386,13 @@ export function markPackForgotten(setName?: string | null, originKey?: string | 
   if (o) forgottenPackKeys.add(o);
 }
 
+export function unmarkPackForgotten(setName?: string | null, originKey?: string | null): void {
+  const s = normalizePackKey(setName);
+  const o = normalizePackKey(originKey);
+  if (s) forgottenPackKeys.delete(s);
+  if (o) forgottenPackKeys.delete(o);
+}
+
 export function isPackForgotten(setName?: string | null, originKey?: string | null): boolean {
   const s = normalizePackKey(setName);
   const o = normalizePackKey(originKey);

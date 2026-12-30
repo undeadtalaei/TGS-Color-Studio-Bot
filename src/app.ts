@@ -70,6 +70,7 @@ import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfigured
   clearVisionCacheForPack,
   isPackForgotten,
   markPackForgotten,
+  unmarkPackForgotten,
   hasConfiguredVisionProvider, type VisionImageInput } from "./vision-anatomy.js";
 import {
   addStickerToSet,
@@ -846,7 +847,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
       let visionNote: string | undefined;
       if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
-        const vRes = await analyzePackWithVision({
+        const vRes = await unmarkPackForgotten(activeOrigin?.setName, activeOriginKey);
+          analyzePackWithVision({
           env,
           profile: analyzed,
           images: thumbImages,
@@ -1468,8 +1470,30 @@ export function createApp(options: CreateAppOptions = {}) {
             if (activeOriginKey) {
               stickerOriginsByKey.delete(activeOriginKey);
             }
+            if (cq.message?.message_id) {
+              await editMessageText(
+                env.BOT_TOKEN,
+                chatIdCb,
+                cq.message.message_id,
+                [
+                  `🧩 <b>${escapeHtml(activeOrigin.title || setName || "پک استیکر")}</b>`,
+                  "تحلیل قبلی حذف شد — این پک اکنون <b>ناشناس</b> است.",
+                  "برای تحلیل از اول با هوش مصنوعی، دکمه زیر را بزن:",
+                ].join("\n"),
+                {
+                  inline_keyboard: [
+                    [
+                      btnPrimary("🤖 تحلیل تازه با AI", {
+                        callback_data: `ai:analyze:${activeOriginKey || setName}`.slice(0, 64),
+                      }),
+                    ],
+                  ],
+                },
+                fetchImpl
+              ).catch(() => undefined);
+            }
             await safeAnswerCallback(cq.id, {
-              text: "تحلیل پک حذف و فراموش شد؛ از این به بعد ناشناس می‌ماند.",
+              text: "تحلیل حذف شد؛ پک اکنون ناشناس است.",
               showAlert: true,
             });
             return c.json({ ok: true, handled: "ai_clear_analysis", removed });
@@ -1477,7 +1501,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
           if (action === "menu") {
             await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
-            const knownProf = await resolveProfileForOrigin(activeOrigin);
+            const _rawKnownProf = await resolveProfileForOrigin(activeOrigin); const knownProf = isPackForgotten(packSetNameForAi || activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
             if (knownProf) {
               const screen = buildAiKnownPackPickerScreen({
                 profile: knownProf,
@@ -3127,7 +3151,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const packNameLow = pack.name.trim().toLowerCase();
       const pvOriginResolved = hasDirectTgsMessage ? resolveStickerOrigin(chatId, msg) : null;
       const pvOriginKey = pvOriginResolved?.originKey;
-      const knownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null);
+      const _rawKnownProf = await packStore.findProfile(env, { setName: pack.name }, fetchImpl).catch(() => null); const knownProf = isPackForgotten(packSetNameForAi || activeOrigin?.setName, activeOriginKey) ? undefined : _rawKnownProf;
       let packQuickButtons: Array<{ label: string; callbackData: string }> = [];
       if (hasDirectTgsMessage) {
         const { catalog: tplCat } = await readGlobalCatalog(env, fetchImpl).catch(() => ({

@@ -376,9 +376,9 @@ async function tryOpenRouterVision(params: {
 export function clearVisionCacheForPack(setName?: string | null): number {
   const normalizedSet = (setName || "").trim().toLowerCase();
   let removed = 0;
-  for (const [key, entry] of visionCacheByKey.entries()) {
+  for (const [key, entry] of visionCache.entries()) {
     if (!normalizedSet || key.toLowerCase().includes(normalizedSet) || (entry.characterNameFa || "").toLowerCase().includes(normalizedSet)) {
-      visionCacheByKey.delete(key);
+      visionCache.delete(key);
       removed += 1;
     }
   }

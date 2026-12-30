@@ -542,3 +542,55 @@ describe("pack publish fast single-shot & anti-stall", () => {
     expect(body.retry_after).toBe(45);
   });
 });
+
+describe("background publish jobs queue routes", () => {
+  it("enforces cron secret on tick, enqueues job on POST, and polls status on GET", async () => {
+    const botToken = "123456:QUEUE_TEST_TOKEN";
+    const env = { BOT_TOKEN: botToken, BOT_USERNAME: "QueueTestBot", PUBLISH_CRON_SECRET: "cron-secret-123" } as never;
+    const app = createApp({ fetchImpl: (async () => Response.json({ ok: true, result: true })) as unknown as typeof fetch });
+
+    const badTick = await app.request("https://api.local/api/publish-jobs/tick", { method: "POST" }, env);
+    expect(badTick.status).toBe(403);
+
+    const goodTick = await app.request(
+      "https://api.local/api/publish-jobs/tick",
+      { method: "POST", headers: { "X-Cron-Secret": "cron-secret-123" } },
+      env
+    );
+    expect(goodTick.status).toBe(200);
+    const tickJson = (await goodTick.json()) as { ok: boolean; summary: { claimed: number } };
+    expect(tickJson.ok).toBe(true);
+    expect(tickJson.summary.claimed).toBe(0);
+
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 888001, first_name: "Taha" }) },
+      botToken
+    );
+    const createRes = await app.request(
+      "https://api.local/api/publish-jobs",
+      {
+        method: "POST",
+        headers: { Authorization: `tma ${initData}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Queue Duck",
+          items: [{ sourceFileId: "CAACAgIAAxkBAA_valid_12345", emoji: "🦆" }],
+        }),
+      },
+      env
+    );
+    expect(createRes.status).toBe(202);
+    const created = (await createRes.json()) as { ok: boolean; jobId: string; status: string };
+    expect(created.ok).toBe(true);
+    expect(created.status).toBe("queued");
+
+    const getRes = await app.request(
+      `https://api.local/api/publish-jobs/${created.jobId}`,
+      { headers: { Authorization: `tma ${initData}` } },
+      env
+    );
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as { ok: boolean; job: { id: string; total: number } };
+    expect(getJson.job.id).toBe(created.jobId);
+    expect(getJson.job.total).toBe(1);
+  });
+});

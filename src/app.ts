@@ -1,6 +1,8 @@
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
 import { UserWorkspaceManager, type WorkspacePalette } from "./user-store.js";
+import { PublishJobManager, type PublishJob, type PublishJobItem } from "./publish-job-store.js";
+import { runPublishQueueWorker } from "./publish-worker.js";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AppEnv, GlobalTemplate, PackProfile, StickerOriginRecord, TelegramInlineKeyboardMarkup, TelegramMessage, TelegramUpdate, VerifiedInitData } from "./types.js";
@@ -138,6 +140,7 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     BOT_TOKEN: bindings.BOT_TOKEN || procEnv.BOT_TOKEN || "",
     BOT_USERNAME: bindings.BOT_USERNAME || procEnv.BOT_USERNAME || "",
     WEBHOOK_SECRET: bindings.WEBHOOK_SECRET || procEnv.WEBHOOK_SECRET || "",
+    PUBLISH_CRON_SECRET: bindings.PUBLISH_CRON_SECRET || procEnv.PUBLISH_CRON_SECRET || "",
     MINI_APP_URL: bindings.MINI_APP_URL || procEnv.MINI_APP_URL || DEFAULT_MINI_APP_URL,
     MINI_APP_DIRECT_URL: bindings.MINI_APP_DIRECT_URL || procEnv.MINI_APP_DIRECT_URL || "",
     PUBLIC_API_URL: bindings.PUBLIC_API_URL || procEnv.PUBLIC_API_URL || "",
@@ -269,6 +272,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
   const userStore = new UserWorkspaceManager();
+  const publishJobStore = new PublishJobManager();
   const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; thumbImages: VisionImageInput[]; manualMode: boolean; visionNote?: string; updatedAt: number }>();
   const aiFeedbackDrafts = new Map<string, { profile: PackProfile; thumbImages: VisionImageInput[]; origin: StickerOriginRecord; updatedAt: number }>();
   const pendingAiFeedback = new Map<string, { originKey: string; updatedAt: number; expiresAt: number }>();
@@ -3937,8 +3941,17 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  const isCronTickPath = (path: string, method: string): boolean =>
+    method === "POST" && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick");
+
   app.use("/api/*", async (c, next) => {
-    if (c.req.path === "/api/public/templates" || c.req.path === "/api/public/profiles") return next();
+    if (
+      c.req.path === "/api/public/templates" ||
+      c.req.path === "/api/public/profiles" ||
+      isCronTickPath(c.req.path, c.req.method)
+    ) {
+      return next();
+    }
     const env = getEnv(c);
     if (!env.BOT_TOKEN) {
       return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
@@ -4270,6 +4283,215 @@ export function createApp(options: CreateAppOptions = {}) {
           : 502;
       return c.json({ ok: false, error: err instanceof Error ? err.message : "Failed to send sticker" }, status);
     }
+  });
+
+  const verifyCronSecret = (c: Context<{ Bindings: AppEnv; Variables: AppVariables }>, env: AppEnv): boolean => {
+    const expected = (env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET || "").trim();
+    if (!expected) return false;
+    const provided = (c.req.header("X-Cron-Secret") || c.req.query("secret") || "").trim();
+    if (!provided || provided.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) {
+      diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+    }
+    return diff === 0;
+  };
+
+  app.post("/api/publish-jobs", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    const userId = auth.user.id;
+    const idempotencyKey = (c.req.header("Idempotency-Key") || "").trim().slice(0, 80) || undefined;
+
+    let body: {
+      title?: string;
+      stickerType?: "regular" | "custom_emoji";
+      items?: Array<{
+        sourceFileId?: string;
+        emoji?: string;
+        recolor?: PublishJobItem["recolor"];
+      }>;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const title = String(body.title || "TGS Studio Pack").trim().slice(0, 64) || "TGS Studio Pack";
+    const stickerType: "regular" | "custom_emoji" =
+      body.stickerType === "custom_emoji" ? "custom_emoji" : "regular";
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 120) {
+      return c.json({ ok: false, error: "items must contain between 1 and 120 entries" }, 400);
+    }
+
+    const items: PublishJobItem[] = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const raw = rawItems[i];
+      const sourceFileId = String(raw?.sourceFileId || "").trim();
+      if (!/^[A-Za-z0-9_-]{12,180}$/.test(sourceFileId)) {
+        return c.json({ ok: false, error: `Invalid sourceFileId at index ${i}` }, 400);
+      }
+      items.push({
+        index: i,
+        sourceFileId,
+        emoji: sanitizeEmoji(raw?.emoji),
+        recolor: {
+          mode: raw?.recolor?.mode || "random",
+          query: raw?.recolor?.query ? String(raw.recolor.query).slice(0, 64) : undefined,
+          profileSetName: raw?.recolor?.profileSetName
+            ? String(raw.recolor.profileSetName).slice(0, 64)
+            : undefined,
+          fx: raw?.recolor?.fx,
+        },
+        status: "pending",
+        attempts: 0,
+      });
+    }
+
+    if (idempotencyKey) {
+      const existing = await publishJobStore.findByIdempotency(env, userId, idempotencyKey, fetchImpl);
+      if (existing) {
+        return c.json(
+          {
+            ok: true,
+            deduplicated: true,
+            jobId: existing.id,
+            status: existing.status,
+            setName: existing.setName,
+            total: existing.total,
+            cursor: existing.cursor,
+            nextRunAt: existing.nextRunAt,
+            pollUrl: `/api/publish-jobs/${existing.id}`,
+          },
+          200
+        );
+      }
+    }
+
+    const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
+      () => env.BOT_USERNAME || "bot"
+    );
+    const now = Date.now();
+    const jobId = `job_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const setName = buildUniqueSetName(userId, title, botUsername);
+
+    const job: PublishJob = {
+      id: jobId,
+      userId,
+      chatId: userId,
+      idempotencyKey,
+      title,
+      stickerType,
+      setName,
+      createdOnTelegram: false,
+      status: "queued",
+      cursor: 0,
+      total: items.length,
+      items,
+      nextRunAt: now,
+      floodCount: 0,
+      attemptCount: 0,
+      maxAttempts: 6,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const { persisted } = await publishJobStore.mutateJob(
+      env,
+      jobId,
+      () => job,
+      `feat(queue): enqueue publish job ${jobId} (${items.length} items)`,
+      fetchImpl
+    );
+
+    return c.json(
+      {
+        ok: true,
+        persisted,
+        jobId: job.id,
+        status: job.status,
+        setName: job.setName,
+        total: job.total,
+        cursor: job.cursor,
+        nextRunAt: job.nextRunAt,
+        pollUrl: `/api/publish-jobs/${job.id}`,
+      },
+      202
+    );
+  });
+
+  app.get("/api/publish-jobs/:id", async (c) => {
+    const env = getEnv(c);
+    const auth = c.get("auth");
+    const jobId = (c.req.param("id") || "").trim();
+    if (!jobId) {
+      return c.json({ ok: false, error: "Missing job id" }, 400);
+    }
+
+    const job = await publishJobStore.getJob(env, jobId, fetchImpl);
+    if (!job) {
+      return c.json({ ok: false, error: "Publish job not found" }, 404);
+    }
+    if (job.userId !== auth.user.id && !isAdminUser(env, auth.user.id)) {
+      return c.json({ ok: false, error: "Forbidden" }, 403);
+    }
+
+    return c.json({
+      ok: true,
+      job: {
+        id: job.id,
+        status: job.status,
+        title: job.title,
+        stickerType: job.stickerType,
+        setName: job.setName,
+        createdOnTelegram: job.createdOnTelegram,
+        cursor: job.cursor,
+        total: job.total,
+        nextRunAt: job.nextRunAt,
+        floodCount: job.floodCount,
+        attemptCount: job.attemptCount,
+        packUrl: job.packUrl || null,
+        lastError: job.lastError || null,
+        updatedAt: job.updatedAt,
+      },
+    });
+  });
+
+  app.post("/api/publish-jobs/tick", async (c) => {
+    const env = getEnv(c);
+    if (!verifyCronSecret(c, env)) {
+      return c.json({ ok: false, error: "Forbidden: invalid cron secret" }, 403);
+    }
+
+    const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
+      catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },
+    }));
+
+    const summary = await runPublishQueueWorker(
+      env,
+      publishJobStore,
+      async (lottie, item, setName) => {
+        const profile = await packStore
+          .findProfile(env, { setName: item.recolor.profileSetName || setName }, fetchImpl)
+          .catch(() => null);
+        if (item.recolor.mode === "hex" && item.recolor.query) {
+          return recolorLottieWithHex(lottie, item.recolor.query, profile).lottie;
+        }
+        if (item.recolor.mode === "rainbow") {
+          return makeRainbowLottie(lottie, profile?.parts, item.recolor.fx || {}).lottie;
+        }
+        const matched = item.recolor.query ? findBestTemplateMatch(catalog.templates, item.recolor.query) : null;
+        if (matched) {
+          return recolorLottieWithTemplate(lottie, matched, profile).lottie;
+        }
+        return recolorLottieRandom(lottie, undefined, profile).lottie;
+      },
+      { fetchImpl, maxJobsPerTick: 2, appendBatchSize: 3, stepBudgetMs: 22_000 }
+    );
+
+    return c.json({ ok: true, summary });
   });
 
 

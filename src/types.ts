@@ -2,6 +2,7 @@ export interface AppEnv {
   BOT_TOKEN: string;
   BOT_USERNAME?: string;
   WEBHOOK_SECRET?: string;
+  PUBLISH_CRON_SECRET?: string;
   MINI_APP_URL?: string;
   MINI_APP_DIRECT_URL?: string;
   PUBLIC_API_URL?: string;

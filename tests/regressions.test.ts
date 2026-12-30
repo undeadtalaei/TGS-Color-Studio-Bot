@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_UTYA_PROFILE, PackProfileManager } from "../src/pack-store.js";
 import { analyzePackWithVision } from "../src/vision-anatomy.js";
-import { recolorLottieWithHex } from "../src/tgs-analyzer.js";
+import { recolorLottieRandom, recolorLottieWithHex } from "../src/tgs-analyzer.js";
 import { GroupSettingsManager } from "../src/group-store.js";
 
 const env = { BOT_TOKEN: "t" } as never;
@@ -73,5 +73,27 @@ describe("locked face colors", () => {
 
   it("still recolors a white character", () => {
     expect(colorsAfter([["#FFFFFF", "body"]], ["#FFFFFF"])[0]).not.toBe("ffffff");
+  });
+});
+
+describe("beak colors", () => {
+  it("recolors the outline and inside of the beak together with the beak", () => {
+    const inputs = ["#FF5D1F", "#CF3502", "#7D0909"];
+    const shapes = inputs.map((hex) => ({
+      ty: "fl",
+      c: { k: [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255).concat(1) },
+    }));
+    const out = recolorLottieRandom({ layers: [{ shapes }] }, 100, BUILTIN_UTYA_PROFILE).lottie as {
+      layers: Array<{ shapes: Array<{ c: { k: number[] } }> }>;
+    };
+    const hues = out.layers[0].shapes.map((s) => {
+      const [r, g, b] = s.c.k;
+      const max = Math.max(r, g, b);
+      const d = max - Math.min(r, g, b);
+      const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      return (h * 60 + 360) % 360;
+    });
+    expect(Math.abs(hues[0] - 15)).toBeGreaterThan(30);
+    for (const h of hues.slice(1)) expect(Math.abs(h - hues[0])).toBeLessThan(4);
   });
 });

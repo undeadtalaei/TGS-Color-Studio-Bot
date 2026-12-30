@@ -684,6 +684,42 @@ function walkAndMutateLottieColors(
 }
 
 
+const BEAK_LABEL = /نوک|beak|\bbill\b/i;
+const BEAK_DETAIL_LABEL = /دورخط|خط دور|هایلایت|سایه|داخل|outline|highlight|shadow|inner/i;
+const MOUTH_LABEL = /دهان|mouth/i;
+
+/**
+ * A beak's outline, shine and inside are shades of the beak itself: they follow whatever
+ * the beak turns into, and stay original when the beak does.
+ */
+function withBeakFamily(
+  parts: Array<{ hex: string; role: string; label?: string }>,
+  mapper: (hex: string) => string | null
+): (hex: string) => string | null {
+  const beaks = parts.filter((p) => BEAK_LABEL.test(p.label || "") && !BEAK_DETAIL_LABEL.test(p.label || ""));
+  const beak = beaks.find((p) => p.role === "accent") || beaks[0];
+  if (!beak) return mapper;
+  const family = parts.filter(
+    (p) =>
+      p !== beak &&
+      (BEAK_LABEL.test(p.label || "") || MOUTH_LABEL.test(p.label || "")) &&
+      !isWhiteTone(p.hex) &&
+      !isBlackTone(p.hex)
+  );
+  const hslOf = (hex: string) => {
+    const c = hexToRgb(hex);
+    return rgbToHsl(c.r, c.g, c.b);
+  };
+  return (hex) => {
+    const rgb = hexToRgb(hex);
+    if (!family.some((p) => rgbDist(rgb, hexToRgb(p.hex)) <= 12)) return mapper(hex);
+    const nextBeak = mapper(normalizeHex(beak.hex));
+    if (!nextBeak || nextBeak === normalizeHex(beak.hex)) return null;
+    const next = hslOf(nextBeak);
+    return hslToHex(next.h, next.s, clamp(next.l + hslOf(hex).l - hslOf(beak.hex).l, 8, 94));
+  };
+}
+
 function hueDistanceDeg(h1: number, h2: number): number {
   const d = Math.abs(h1 - h2) % 360;
   return d > 180 ? 360 - d : d;
@@ -1028,7 +1064,7 @@ export function recolorLottieWithProfile(
   })();
 
   const isLockedTone = lockedToneChecker(profile.parts);
-  const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+  const roleMapper = (origHex: string): string | null => {
     if (isLockedTone(origHex)) return null;
     const rgb = hexToRgb(origHex);
     let bestPart: (typeof partsWithRgb)[number] | null = null;
@@ -1075,7 +1111,8 @@ export function recolorLottieWithProfile(
       }
     }
     return baseTarget;
-  });
+  };
+  const mutations = walkAndMutateLottieColors(cloned, withBeakFamily(profile.parts, roleMapper));
 
   return { lottie: cloned, mutations };
 }
@@ -1107,7 +1144,7 @@ export function recolorLottieWithTemplate(
     !template.targetPack ||
     template.targetPack.trim().toLowerCase() === packProfile.setName.trim().toLowerCase();
   if (template.mode === "exact" && enabledRules.length > 0 && samePackExact) {
-    const mutations = walkAndMutateLottieColors(cloned, (origHex) => {
+    const ruleMapper = (origHex: string): string | null => {
       const rgb = hexToRgb(origHex);
       let bestTarget: string | null = null;
       let bestD = Infinity;
@@ -1121,7 +1158,8 @@ export function recolorLottieWithTemplate(
         }
       }
       return bestTarget;
-    });
+    };
+    const mutations = walkAndMutateLottieColors(cloned, withBeakFamily(packProfile?.parts || [], ruleMapper));
     if (mutations > 0) return { lottie: cloned, mutations };
   }
 

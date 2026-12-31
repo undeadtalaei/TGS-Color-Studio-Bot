@@ -220,7 +220,7 @@ describe("analyzePackWithVision provider selection and fallback", () => {
     const fetchImpl: FetchLike = async () => geminiResponse("not valid JSON");
 
     const result = await analyzePackWithVision({
-      env: makeEnv({ OPENROUTER_API_KEY: "", AI_PROVIDER_ORDER: "gemini" }),
+      env: makeEnv({ GEMINI_API_KEY: "gemini-parse-test-key", OPENROUTER_API_KEY: "", AI_PROVIDER_ORDER: "gemini" }),
       profile: makeProfile("failure-classification-parse"),
       images: validImage,
       fetchImpl,

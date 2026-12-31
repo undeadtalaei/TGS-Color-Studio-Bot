@@ -1,6 +1,7 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 ## 2026-12-30
+- Merged /vibe, /generate, /assistant into one palette card (apply/save); the last two are aliases. AI admin-only group setting now applies to /vibe too.
 - Background publish queue: added PublishJobManager store, runPublishQueueWorker with lease lock and 429 FloodWait recovery, PUBLISH_CRON_SECRET env support, and /api/publish-jobs routes.
 - Pack publish speed & anti-stall: createNewStickerSet now accepts up to 50 stickers in one shot, addStickerToSet fast-fails FloodWait > 4s to the client instead of sleeping into a Vercel timeout, and append chunks honor a 22s server budget with partial progress.
 - Backend hardening & optimization: fixed NaN on zero-span/equal-time FX keyframes, stream deadlock in gzip TGS compression, Vision/Vibe AI_PROVIDER_ORDER & OpenRouter per-model cooldowns, GitHub store caching + 409/422 retries + write-failure cache safety, AES-GCM key caching, admin panel stable template IDs & private error reporting, UtyaDuck delete guard, parallel pack sampling, and single-pass rainbow compression.

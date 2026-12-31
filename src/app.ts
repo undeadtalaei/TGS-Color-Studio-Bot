@@ -1103,11 +1103,11 @@ export function createApp(options: CreateAppOptions = {}) {
       return { ok: true, handled: "ai_unknown_pack", set_name: origin.setName || null, can_analyze: canAnalyze };
     };
 
-    const handlePaletteCommand = async (params: { chatId: number; threadId?: number; msg: TelegramMessage; arg: string; senderId: number; isGroup: boolean; botUsername: string; assistant: boolean; senderIsAnonymousAdmin?: boolean }) => {
+    const handlePaletteCommand = async (params: { chatId: number; threadId?: number; msg: TelegramMessage; arg: string; senderId: number; isGroup: boolean; botUsername: string; senderIsAnonymousAdmin?: boolean }) => {
       const targetMsg = extractTgsFileFromMessage(params.msg.reply_to_message) ? params.msg.reply_to_message! : extractTgsFileFromMessage(params.msg) ? params.msg : null;
       const prompt = params.arg.trim().slice(0, 200);
       if (!targetMsg || !prompt) {
-        const help = params.assistant ? "🎛 <b>Color Assistant</b>\n\nروی استیکر متحرک ریپلای کن و تغییر دلخواه را بنویس:\n<code>/assistant بدنه را سردتر و دورخط را تیره‌تر کن</code>" : "✨ <b>AI Theme Generator</b>\n\nروی استیکر متحرک ریپلای کن و حال‌وهوای تم را بنویس:\n<code>/generate غروب آرام کنار دریا</code>";
+        const help = "✨ روی یک استیکر متحرک ریپلای کن و حس‌وحالش رو بنویس:\n<code>/vibe غروب کنار دریا</code>";
         await sendMessage(env.BOT_TOKEN, params.chatId, help, undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId });
         return { ok: true, handled: "palette_usage" };
       }
@@ -1129,12 +1129,12 @@ export function createApp(options: CreateAppOptions = {}) {
         const encoded = [hex(palette.body), hex(palette.outline), hex(palette.accent), hex(palette.light)].join(":");
         return [btnSuccess("🎨 اعمال " + (index + 1), { callback_data: ("ws:apply:" + encoded).slice(0, 64) }), btnGlass("💾 ذخیره", { callback_data: ("ws:save:" + encoded).slice(0, 64) })];
       });
-      const lines = [params.assistant ? "🎛 <b>Color Assistant</b>" : "✨ <b>AI Theme Generator</b>", "درخواست: <i>" + escapeHtml(prompt) + "</i>", ""];
+      const lines = ["✨ <b>وایب</b>", "درخواست: <i>" + escapeHtml(prompt) + "</i>", ""];
       palettes.slice(0, 3).forEach((p, i) => lines.push((i + 1) + ". <b>" + escapeHtml(p.name) + "</b>\n   بدنه " + escapeHtml(p.body) + " · دورخط " + escapeHtml(p.outline) + "\n   اکسنت " + escapeHtml(p.accent) + " · نور " + escapeHtml(p.light)));
       lines.push("", "برای دیدن نتیجه «اعمال» را بزن؛ برای نگه‌داری در فضای شخصی «ذخیره» را انتخاب کن.");
-      await userStore.recordActivity(env, params.senderId, params.assistant ? "assistant" : "generated", prompt, fetchImpl);
+      await userStore.recordActivity(env, params.senderId, "generated", prompt, fetchImpl);
       await sendMessage(env.BOT_TOKEN, params.chatId, lines.join("\n"), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: targetMsg.message_id, messageThreadId: params.threadId });
-      return { ok: true, handled: params.assistant ? "color_assistant_generated" : "ai_theme_generated", count: Math.min(3, palettes.length) };
+      return { ok: true, handled: "ai_theme_generated", count: Math.min(3, palettes.length) };
     };
     // ---- 1. Group Membership Welcome Card (my_chat_member) ----
     if (update.my_chat_member?.chat?.id) {
@@ -2754,10 +2754,9 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
-      const fx = /^\/(rainbow|disco|pulse|fx|vibe)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+      const fx = /^\/(rainbow|disco|pulse|fx)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
       if (fx) {
         const fxName = fx[1].toLowerCase();
-        const mood = (fx[3] || "").trim();
         const botName = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => "");
         if (fx[2] && botName && fx[2].toLowerCase() !== botName.replace(/^@/, "").toLowerCase()) {
           return c.json({ ok: true, ignored: "group_other_bot" });
@@ -2778,13 +2777,8 @@ export function createApp(options: CreateAppOptions = {}) {
         }
         const target = extractTgsFileFromMessage(msg.reply_to_message) ? msg.reply_to_message! : null;
         const resolved = resolveStickerOrigin(chatId, target);
-        if (!resolved || !target || (fxName === "vibe" && !mood)) {
-          return say(
-            fxName === "vibe"
-              ? "✨ روی یک استیکر متحرک ریپلای کن و حس‌وحالش رو بنویس:\n<code>/vibe غروب کنار دریا</code>\n<code>/vibe شب سایبرپانک بارونی</code>\n<code>/vibe آبنبات بچگی</code>"
-              : "🌈 روی یک استیکر متحرک ریپلای کن و <code>/rainbow</code> یا <code>/disco</code> بفرست.",
-            "fx_usage"
-          );
+        if (!resolved || !target) {
+          return say("🎇 روی یک استیکر متحرک ریپلای کن و <code>/fx</code> بفرست.", "fx_usage");
         }
         if (fxName === "fx") {
           await sendMessage(env.BOT_TOKEN, chatId, FX_MENU_TEXT, fxMenuKeyboard(resolved.originKey), fetchImpl, {
@@ -2798,43 +2792,26 @@ export function createApp(options: CreateAppOptions = {}) {
         if (fxCooldown.size > 500) fxCooldown.clear();
         fxCooldown.set(chatId, Date.now());
 
-        let styles: FxStyle[] = [{ disco: fxName === "disco", pulse: fxName === "pulse" }];
-        // AI palettes and three recolors take a while; show that something is happening.
-        if (fxName === "vibe") await sendChatAction(env.BOT_TOKEN, chatId, "typing", fetchImpl, threadId);
-        if (fxName === "vibe") {
-          const palettes = await askVibePalettes(env, mood, fetchImpl);
-          if (!palettes.length) {
-            return say("⚠️ الان به هوش مصنوعی دسترسی ندارم. با کلمه‌هایی مثل غروب، دریا، جنگل، شب، آتش یا نئون امتحان کن.", "vibe_unavailable");
-          }
-          // Groups get one sticker so the chat stays clean; private chats get every variant.
-          styles = palettes.slice(0, inGroup ? 1 : 3).map((palette) => ({ palette }));
-        }
-        for (const style of styles) {
-          const done = await executeInstantRecolor({
-            chatId,
-            threadId,
-            replyToMessageId: target.message_id,
-            targetFileId: resolved.origin.fileId,
-            targetFileName: resolved.origin.fileName,
-            emoji: resolved.origin.emoji || "✨",
-            mode: "rainbow",
-            fx: style,
-            isGroup: inGroup,
-            botUsername: botName,
-            setName: resolved.origin.profileSetName || resolved.origin.setName,
-            origin: resolved.origin,
-            originKey: resolved.originKey,
-          });
-          if (!done.ok) {
-            return say(
-              done.reason === "too_large" ? "⚠️ این استیکر برای افکت متحرک زیادی سنگینه؛ /vibe رو امتحان کن." : "⚠️ رنگ‌آمیزی این استیکر ممکن نشد.",
-              "fx_failed"
-            );
-          }
-        }
-        if (fxName === "vibe") {
-          const lines = styles.map(({ palette: p }, i) => `${i + 1}. <b>${escapeHtml(p!.name)}</b>  <code>${p!.body}</code> <code>${p!.accent}</code>`);
-          await say([`✨ <b>وایب «${escapeHtml(mood.slice(0, 80))}»</b>`, ...lines].join("\n"), "vibe_summary");
+        const done = await executeInstantRecolor({
+          chatId,
+          threadId,
+          replyToMessageId: target.message_id,
+          targetFileId: resolved.origin.fileId,
+          targetFileName: resolved.origin.fileName,
+          emoji: resolved.origin.emoji || "✨",
+          mode: "rainbow",
+          fx: { disco: fxName === "disco", pulse: fxName === "pulse" },
+          isGroup: inGroup,
+          botUsername: botName,
+          setName: resolved.origin.profileSetName || resolved.origin.setName,
+          origin: resolved.origin,
+          originKey: resolved.originKey,
+        });
+        if (!done.ok) {
+          return say(
+            done.reason === "too_large" ? "⚠️ این استیکر برای افکت متحرک زیادی سنگینه." : "⚠️ رنگ‌آمیزی این استیکر ممکن نشد.",
+            "fx_failed"
+          );
         }
         return c.json({ ok: true, handled: `fx_${fxName}` });
       }
@@ -3188,8 +3165,8 @@ export function createApp(options: CreateAppOptions = {}) {
           return c.json({ ok: true, handled: "grouppack_shown", set_name: gSettings.groupPack.name });
         }
 
-        if (cmd === "generate" || cmd === "assistant") {
-          const result = await handlePaletteCommand({ chatId, threadId, msg, arg, senderId, isGroup: true, botUsername: resolvedBot, assistant: cmd === "assistant", senderIsAnonymousAdmin: isAnonymousAdmin });
+        if (cmd === "vibe" || cmd === "generate" || cmd === "assistant") {
+          const result = await handlePaletteCommand({ chatId, threadId, msg, arg, senderId, isGroup: true, botUsername: resolvedBot, senderIsAnonymousAdmin: isAnonymousAdmin });
           return c.json(result);
         }
         if (cmd === "studio" || cmd === "mystudio" || cmd === "profile") {
@@ -3446,8 +3423,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
-      if (privCmd && (privCmd.cmd === "generate" || privCmd.cmd === "assistant")) {
-        const result = await handlePaletteCommand({ chatId, msg, arg: privCmd.arg, senderId, isGroup: false, botUsername: env.BOT_USERNAME || "", assistant: privCmd.cmd === "assistant" });
+      if (privCmd && (privCmd.cmd === "vibe" || privCmd.cmd === "generate" || privCmd.cmd === "assistant")) {
+        const result = await handlePaletteCommand({ chatId, msg, arg: privCmd.arg, senderId, isGroup: false, botUsername: env.BOT_USERNAME || "" });
         return c.json(result);
       }
       if (privCmd && (privCmd.cmd === "studio" || privCmd.cmd === "mystudio")) {

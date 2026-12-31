@@ -866,7 +866,7 @@ export function buildUserStudioScreen(workspace: UserWorkspace, hasSource: boole
     rows.push([...(hasSource ? [btnSuccess("🎨 " + item.name.slice(0, 18), { callback_data: ("ws:applyid:" + item.id).slice(0, 64) })] : []), btnGlass("🗑", { callback_data: ("ws:del:" + item.id).slice(0, 64) })]);
     lines.push("• <b>" + escapeHtml(item.name) + "</b> — " + escapeHtml(item.palette.body) + " / " + escapeHtml(item.palette.accent));
   }
-  if (workspace.savedPalettes.length === 0) lines.push("", "هنوز تمی ذخیره نکرده‌ای. با /generate سه پیشنهاد بساز و دکمه «ذخیره» را بزن.");
+  if (workspace.savedPalettes.length === 0) lines.push("", "هنوز تمی ذخیره نکرده‌ای. با /vibe سه پیشنهاد بساز و دکمه «ذخیره» را بزن.");
   rows.push([btnGlass("👤 پروفایل و آمار", { callback_data: "ws:profile" }), btnGlass("↩️ منوی اصلی", { callback_data: "nav:home" })]);
   return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
 }

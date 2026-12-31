@@ -112,3 +112,32 @@
 ## Chat-to-chat continuation prompt
 
 > Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #11 has been squash-merged with explicit user authorization; merge commit is a9ca4e851cbba24db791b1aa8297399f8fc4275e. Its five mocked provider order/fallback/classification tests are now on main. Pre-merge CI run #135 passed on the PR head, and CI #136 passed on the final HANDOFF commit before merge. Immediately after merge, the GitHub Actions workflow run for the squash merge commit was not yet visible, and the Vercel status was PENDING. Recheck both for the exact merge commit. Then perform real Telegram private-chat and group smoke tests if bot/test-chat access is available; do not claim success without running them. Next audit invalid or whitespace-only AI_PROVIDER_ORDER handling, adding regression tests before any production change. Preserve the working rules and update HANDOFF.md with exact verified state before finishing.
+
+
+## Latest verification addendum — 2026-12-31 (post-merge checks resolved)
+
+This addendum supersedes the earlier statements above that the post-merge CI run was not visible and Vercel was pending.
+
+- Squash merge commit: `a9ca4e851cbba24db791b1aa8297399f8fc4275e`.
+- GitHub Actions run #137 (run ID `52937493311`) for the merge commit: **SUCCESS**.
+  - `verify` job completed successfully.
+  - Dependency installation, TypeScript typecheck, and unit & route tests all passed.
+- GitHub Vercel commit status for the merge commit: **SUCCESS**.
+  - Deployment status target: https://vercel.com/celestial-daa8/tgs-color-studio-bot/D8taBn5t3z9ou5rdc5BfQ9nx265H
+- HANDOFF update commit: `570c45079a9b799d91d98b7161740610966e70bb`.
+- GitHub Actions run #138 (run ID `52937619751`) for the HANDOFF commit: **SUCCESS**.
+  - `verify` job completed successfully; dependency installation, TypeScript typecheck, and unit & route tests all passed.
+- GitHub Vercel commit status for the HANDOFF commit: **SUCCESS**.
+  - Deployment status target: https://vercel.com/celestial-daa8/tgs-color-studio-bot/5uCKzFsiRJ3BZ56Yq9nzPLeZGKJh
+- These Vercel statuses are GitHub-reported Vercel checks. The production URL has not been independently opened/verified, and Telegram private-chat/group runtime smoke tests remain unperformed.
+
+## Next actions (current)
+
+1. User performs a private-chat sticker analysis and reply-to-edit test, then repeats in a test group; share the observed bot response or error for diagnosis.
+2. Independently verify the production URL if needed; do not equate the GitHub Vercel status with a completed Telegram runtime test.
+3. After smoke-test results, audit invalid/whitespace-only `AI_PROVIDER_ORDER` behavior, add regression tests, and decide whether a production validation change is needed.
+4. Keep this handoff current after each meaningful stage.
+
+## Current chat continuation prompt
+
+> Continue the TGS Color Studio Bot project at https://github.com/undeadtalaei/TGS-Color-Studio-Bot. PR #11 was squash-merged with explicit user authorization; merge commit: a9ca4e851cbba24db791b1aa8297399f8fc4275e. Post-merge GitHub Actions run #137 (52937493311) passed all steps including install, typecheck, and unit/route tests; Vercel status for that merge commit is SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/D8taBn5t3z9ou5rdc5BfQ9nx265H). HANDOFF commit 570c45079a9b799d91d98b7161740610966e70bb also has successful GitHub Actions run #138 (52937619751) and Vercel status SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/5uCKzFsiRJ3BZ56Yq9nzPLeZGKJh). The Vercel status is a GitHub-reported check, not independent proof that the production domain or Telegram runtime works. Real Telegram private-chat and group smoke tests are still outstanding and require the user to test the bot and share results. Then audit invalid/whitespace-only AI_PROVIDER_ORDER handling, add regression tests before any production behavior change, and update HANDOFF.md. Preserve the working rules: inspect current state, don't duplicate completed work, and obtain explicit authorization before merging a new PR.

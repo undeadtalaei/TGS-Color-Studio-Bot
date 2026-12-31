@@ -2,6 +2,28 @@
 
 > This file is the continuity record for work across ChatGPT conversations. Read it before making changes.
 
+## Latest verified update — 2026-12-31 (after PR #11 merge)
+
+- PR #11 (https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/11) was **successfully squash-merged** after explicit user authorization.
+- Merge commit on `main`: `a9ca4e851cbba24db791b1aa8297399f8fc4275e`.
+- GitHub API verification after merge: PR state `closed`, `merged: true`, `merged_at: 2026-12-31T09:12:24Z`.
+- PR #11 adds five mocked integration tests in `src/vision-anatomy.test.ts`: OpenRouter-first selection, Gemini-to-OpenRouter fallback, OpenRouter-to-Gemini fallback, quota exhaustion classification, and malformed provider JSON classification. No production source behavior was changed.
+- Pre-merge CI run #135 on PR head `585fe383a774ca889e1511ceb357aab1df004e57` passed all steps, including dependency installation, TypeScript typecheck, and unit/route tests.
+- CI run on the squash merge commit was not yet visible at the time of this update (`workflow_runs: []`).
+- GitHub combined status on merge commit reported Vercel `pending`, target: https://vercel.com/celestial-daa8/tgs-color-studio-bot/D8taBn5t3z9ou5rdc5BfQ9nx265H. Do not claim deployment success until this status resolves and, ideally, the production URL is independently checked.
+- Telegram private-chat and group smoke tests have **not** been performed/verified after this merge.
+- Previous PR #11 instructions to wait for authorization are superseded: authorization was given and merge is complete.
+
+## Immediate next actions (in order)
+
+1. Recheck GitHub Actions workflow runs and combined commit status for merge commit `a9ca4e851cbba24db791b1aa8297399f8fc4275e`; inspect jobs/annotations if a run appears or fails.
+2. Verify Vercel status resolution for that exact merge commit. A GitHub Vercel status alone is not independent proof that the production domain serves the deployment.
+3. Perform real Telegram smoke tests for the existing private-chat and group workflows (especially sticker analysis/editing and the provider fallback path). This requires access to the bot and a test chat; do not claim success without actually running the tests.
+4. After the smoke tests, audit invalid and whitespace-only `AI_PROVIDER_ORDER` behavior. Decide the intended validation rule, add regression tests, and only then change production behavior if needed.
+5. Update this handoff after each meaningful stage. Never claim a change is merged, deployed, or Telegram-tested unless that exact step has been verified.
+
+---
+
 ## Repository
 - GitHub: https://github.com/undeadtalaei/TGS-Color-Studio-Bot
 - Default branch: `main`
@@ -22,6 +44,7 @@
 - User reported Telegram tests for the prior changes as successful.
 
 ## Verified current state
+
 ### PR #8 — Improve semantic sticker edit safety and validation
 - URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/8
 - State: MERGED.
@@ -53,11 +76,11 @@
 
 ### PR #11 — Mocked vision provider order, fallback, and failure classification
 - URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/11
-- State: OPEN; not merged.
+- State: MERGED via squash on 2026-12-31 after explicit user authorization.
 - Branch: `test/vision-provider-fallback`.
-- Latest head commit at handoff update: `585fe383a774ca889e1511ceb357aab1df004e57`.
+- Final PR head: `d8a765ef945d0dbc579895cb315a208760a004d9`.
 - Earlier test commits: `ecb60ad2452e3f3c5bbf6f2db70576d6e8334dcb`, `c4198d79563f03179da9f81c8efd75263dbfb56c`.
-- Commit message: `test: cover vision provider order and fallback`.
+- Squash merge commit: `a9ca4e851cbba24db791b1aa8297399f8fc4275e`.
 - Scope: five mocked integration tests in `src/vision-anatomy.test.ts`:
   1. OpenRouter-first selection when explicitly configured.
   2. Gemini-to-OpenRouter fallback.
@@ -68,19 +91,13 @@
 - GitHub Actions run #132 (run ID `52936826520`) completed FAILURE: TypeScript typecheck passed, but the malformed-JSON classification test inherited Gemini model cooldown state from the preceding quota test and received `quota_exceeded` instead of `parse_error`.
 - Fixed test isolation by giving the parse-classification test a unique mock Gemini API key.
 - GitHub Actions run #135 (run ID `52936985740`) on head `585fe383a774ca889e1511ceb357aab1df004e57` completed SUCCESS. Dependency installation, TypeScript typecheck, unit & route tests, and all job steps passed.
-- GitHub Vercel commit status for this PR head: SUCCESS; target `https://vercel.com/celestial-daa8/tgs-color-studio-bot/GxV1LGb3HVG7XqH1JSHYTGot2AYB`. This is a GitHub-reported Vercel status, not independent proof that the production domain serves this deployment.
-- Vercel Preview Comments check reported SUCCESS, but the combined Vercel commit status was still PENDING. Do not treat the Preview Comments check as deployment success.
-- Do not merge PR #11 without explicit user authorization after reviewing CI.
+- The final HANDOFF update on PR head `d8a765ef945d0dbc579895cb315a208760a004d9` also had a successful CI run (reported as run #136).
+- GitHub Vercel status for the PR head was SUCCESS before merge, but the Vercel status for the squash merge commit was PENDING at the time of the latest verification (see latest update above).
 
 ## Current audit findings
 - Telegram preview thumbnails are capped at 1 MiB and encoded with `bytesToBase64`; supported detected formats are PNG, JPEG, WebP, and GIF.
 - Provider order defaults to Gemini then OpenRouter; `AI_PROVIDER_ORDER=openrouter,gemini` makes OpenRouter primary. With both providers enabled, 12 seconds are reserved for the secondary provider within the 30-second overall budget. Gemini cycles configured keys/models; OpenRouter cycles configured/default models and applies per-key/model cooldown on HTTP 429.
-- Invalid or whitespace-only `AI_PROVIDER_ORDER` can disable both providers; this remains a separate behavior decision and needs explicit tests or a validation fix after PR #11.
-
-## Next actions (in order)
-1. PR #11 is OPEN, mergeable, and CI run #135 passed; report this and wait for explicit user authorization before merging.
-2. After PR #11 is resolved, independently smoke-test relevant Telegram private-chat and group flows; do not claim these tests until performed.
-3. Then address invalid/whitespace-only `AI_PROVIDER_ORDER` handling with a deliberate validation rule and regression tests.
+- Invalid or whitespace-only `AI_PROVIDER_ORDER` can disable both providers; this remains a separate behavior decision and needs explicit tests or a validation fix after the Telegram smoke test.
 
 ## Important known code areas
 - `src/semantic-vision.ts`: semantic model selection, confidence validation, candidate allowlist.
@@ -93,6 +110,5 @@
 - `package.json`: scripts include `typecheck` and `test`.
 
 ## Chat-to-chat continuation prompt
-Copy the following into a new ChatGPT conversation:
 
-> Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #10 is merged. PR #11 is open and mergeable on branch test/vision-provider-fallback with mocked provider order/fallback/classification tests. Its first CI run #132 failed because the parse-classification test inherited Gemini cooldown state; a unique mock key fixed test isolation. CI run #135 on head 585fe383a774ca889e1511ceb357aab1df004e57 passed completely, including typecheck and unit/route tests. Wait for explicit user authorization before merging PR #11. Do not merge PR #11 without explicit user authorization. Preserve the working rules, do not claim deployment or Telegram testing without verification, and update HANDOFF.md with exact current state before finishing.
+> Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #11 has been squash-merged with explicit user authorization; merge commit is a9ca4e851cbba24db791b1aa8297399f8fc4275e. Its five mocked provider order/fallback/classification tests are now on main. Pre-merge CI run #135 passed on the PR head, and CI #136 passed on the final HANDOFF commit before merge. Immediately after merge, the GitHub Actions workflow run for the squash merge commit was not yet visible, and the Vercel status was PENDING. Recheck both for the exact merge commit. Then perform real Telegram private-chat and group smoke tests if bot/test-chat access is available; do not claim success without running them. Next audit invalid or whitespace-only AI_PROVIDER_ORDER handling, adding regression tests before any production change. Preserve the working rules and update HANDOFF.md with exact verified state before finishing.

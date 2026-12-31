@@ -26,6 +26,23 @@ export interface VisionImageInput {
   base64: string;
 }
 
+const MAX_VISION_IMAGE_BASE64_LENGTH = 1_400_000;
+const VALID_VISION_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function isValidVisionImageInput(value: unknown): value is VisionImageInput {
+  if (!value || typeof value !== "object") return false;
+  const image = value as Partial<VisionImageInput>;
+  if (typeof image.mimeType !== "string" || typeof image.base64 !== "string") return false;
+  const mimeType = image.mimeType.trim().toLowerCase();
+  const base64 = image.base64;
+  return VALID_VISION_IMAGE_MIME_TYPES.has(mimeType)
+    && base64.length > 20
+    && base64.length <= MAX_VISION_IMAGE_BASE64_LENGTH
+    && base64.length % 4 === 0
+    && BASE64_PATTERN.test(base64);
+}
+
 export interface VisionAnatomyResult {
   ok: boolean;
   profile: PackProfile;
@@ -269,16 +286,20 @@ function parseVisionJson(raw: string): RawGeminiAnatomyJson | null {
   return null;
 }
 
-async function fetchWithTimeout(
+export async function fetchWithTimeout<T>(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  timeoutMs = VISION_REQUEST_TIMEOUT_MS
-): Promise<Response> {
+  timeoutMs: number,
+  readBody: (response: Response) => Promise<T>
+): Promise<{ response: Response; body: T }> {
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    return await fetchImpl(url, { ...init, signal: controller?.signal });
+    const response = await fetchImpl(url, { ...init, signal: controller?.signal });
+    // Keep the same abort window alive until the response body has been fully consumed.
+    const body = await readBody(response);
+    return { response, body };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -328,7 +349,7 @@ async function tryOpenRouterVision(params: {
       continue;
     }
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, body: responseBody } = await fetchWithTimeout(
         params.fetchImpl,
         OPENROUTER_CHAT_URL,
         {
@@ -344,7 +365,8 @@ async function tryOpenRouterVision(params: {
             messages: [{ role: "user", content: contentParts }],
           }),
         },
-        Math.min(VISION_REQUEST_TIMEOUT_MS, remaining)
+        Math.min(VISION_REQUEST_TIMEOUT_MS, remaining),
+        (response) => response.text()
       );
       if (res.status === 429) {
         // Free models are rate-limited individually; cool down this key+model and try the next one.
@@ -357,7 +379,7 @@ async function tryOpenRouterVision(params: {
         lastErr = `OpenRouter HTTP ${res.status}`;
         continue;
       }
-      const data = (await res.json()) as {
+      const data = JSON.parse(responseBody) as {
         choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
       };
       const rawContent = data?.choices?.[0]?.message?.content;
@@ -486,8 +508,8 @@ export async function analyzePackWithVision(params: {
     };
   }
 
-  const validImages = (params.images || [])
-    .filter((img) => img && img.base64 && img.base64.length > 20)
+  const validImages = (Array.isArray(params.images) ? params.images : [])
+    .filter(isValidVisionImageInput)
     .slice(0, 3);
   if (validImages.length === 0) {
     return {
@@ -651,7 +673,13 @@ export async function analyzePackWithVision(params: {
         };
 
         try {
-          const res = await fetchWithTimeout(fetchImpl, ep, reqInit, Math.min(VISION_REQUEST_TIMEOUT_MS, remaining));
+          const { response: res, body: responseBody } = await fetchWithTimeout(
+            fetchImpl,
+            ep,
+            reqInit,
+            Math.min(VISION_REQUEST_TIMEOUT_MS, remaining),
+            (response) => response.text()
+          );
 
           if (res.status === 429) {
             setKeyCooldown(cooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
@@ -663,7 +691,7 @@ export async function analyzePackWithVision(params: {
           if (!res.ok) {
             lastReason = "api_error";
             lastError = `سرویس بینایی موقتاً در دسترس نبود (HTTP ${res.status}) — از موتور داخلی استفاده شد.`;
-            const errBody = await res.text().catch(() => "");
+            const errBody = responseBody;
             if (res.status === 401 || /API_KEY_INVALID|API key not valid/i.test(errBody)) {
               lastError = "کلید Gemini نامعتبر است — از موتور داخلی استفاده شد.";
               break;
@@ -671,7 +699,7 @@ export async function analyzePackWithVision(params: {
             continue;
           }
 
-          const data = (await res.json()) as {
+          const data = JSON.parse(responseBody) as {
             candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
           };
           const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";

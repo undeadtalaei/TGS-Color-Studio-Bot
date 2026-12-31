@@ -39,16 +39,30 @@
 - Production and Telegram behavior have not been independently retested after merge.
 
 ## Current audit findings
-- `src/vision-anatomy.ts` validates images only by checking a truthy `base64` field and length > 20; MIME type and base64 alphabet/shape are not validated before provider requests.
-- `fetchWithTimeout` clears its abort timer as soon as `fetch()` resolves headers; later `response.json()` / `response.text()` body consumption is outside the timeout window.
-- Need inspect all call sites and expected image formats before tightening input validation or changing timeout behavior.
+- PR #9 is merged; its full-image cache fingerprint work is complete.
+- Call-site inspection found Telegram preview thumbnails are capped at 1 MiB and encoded with `bytesToBase64`; supported detected formats are PNG, JPEG, WebP, and GIF.
+- The vision input validator accepts PNG/JPEG/WebP/GIF, canonical base64, and payloads up to 1,400,000 encoded characters.
+- The original timeout helper stopped its timer after response headers. The current branch changes it to keep the abort timer active through full response-body consumption for both Gemini and OpenRouter.
+- Provider order defaults to Gemini then OpenRouter; `AI_PROVIDER_ORDER=openrouter,gemini` makes OpenRouter primary. When both are enabled, 12 seconds are reserved for the secondary provider within the 30-second overall budget. Gemini cycles keys/models; OpenRouter cycles configured/default models and cools down 429 key/model pairs.
+- Invalid/empty provider-order configuration can disable both providers; explicit tests for provider order/fallback are still a follow-up.
+
+## PR #10 — Validate vision image inputs and bound response reads
+- URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/10
+- Branch: `fix/vision-image-input-validation`.
+- Latest pushed commit: `15b6e45648d08e0ded18303456500c6b733883f6` (fix test typing and timeout coverage).
+- State: OPEN; not merged.
+- Previous CI run #127 failed at TypeScript typecheck because `emptyParts` inferred as `any[]`; tests were skipped. The test now has a parameter-derived explicit type.
+- New timeout regression tests cover delayed response headers and a stalled response body. These tests and the fix have not yet been CI-verified.
+- Latest CI run #128 is QUEUED at the time of this handoff update.
+- GitHub's Vercel commit status on the original PR head was SUCCESS. The Vercel API connection returned 403 `invalidToken`, so deployment detail/check-run inspection through that API is unavailable. Recheck the latest head's Vercel status before merge.
+- PR #10 remains unmerged because CI has not passed.
 
 ## Next actions (in order)
-1. Inspect all call sites and image construction for `analyzePackWithVision` to establish accepted MIME types and base64 representation.
-2. Add safe input validation with tests while preserving legitimate Telegram sticker formats.
-3. Fix timeout coverage so response-body reading is also bounded, and add tests for stalled body reads.
-4. Verify provider fallback ordering and failure classification.
-5. Update this handoff with exact PR, CI, merge, and deployment state.
+1. Wait for CI run #128; inspect job conclusions and logs. Fix any failures and repeat.
+2. Add focused tests for Gemini/OpenRouter provider order and fallback/failure classification, using mocked fetch responses rather than live credentials.
+3. Recheck latest PR head, GitHub CI, Vercel status, and mergeability. Squash-merge only when all required checks are successful.
+4. Verify the merge commit and production deployment independently; do not infer Telegram runtime success.
+5. Update this handoff with exact merge/deployment results and next task.
 
 ## Important known code areas
 - `src/semantic-vision.ts`: semantic model selection, confidence validation, candidate allowlist.

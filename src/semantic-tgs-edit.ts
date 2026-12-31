@@ -49,8 +49,6 @@ function pointer(path: Array<string | number>): string {
 /** Enumerates solid fill/stroke color values, including animated keyframe values. */
 export function collectLottieColorOccurrences(source: Record<string, unknown>): LottieColorOccurrence[] {
   const occurrences: LottieColorOccurrence[] = [];
-  const layers = Array.isArray(source.layers) ? source.layers : [];
-
   const walk = (
     value: unknown,
     path: Array<string | number>,
@@ -80,10 +78,24 @@ export function collectLottieColorOccurrences(source: Record<string, unknown>): 
     }
   };
 
-  layers.forEach((layer, index) => {
-    const obj = layer && typeof layer === "object" ? (layer as Record<string, unknown>) : {};
-    walk(layer, ["layers", index], index, typeof obj.nm === "string" ? obj.nm : undefined);
-  });
+  const visitLayerList = (layersValue: unknown, prefix: Array<string | number>): void => {
+    if (!Array.isArray(layersValue)) return;
+    layersValue.forEach((layer, index) => {
+      const obj = layer && typeof layer === "object" ? (layer as Record<string, unknown>) : {};
+      walk(layer, [...prefix, index], index, typeof obj.nm === "string" ? obj.nm : undefined);
+    });
+  };
+
+  visitLayerList(source.layers, ["layers"]);
+  // Lottie pre-compositions store their own layers under assets[].layers.
+  // Keep the exact asset path so recoloring can safely target those shapes too.
+  if (Array.isArray(source.assets)) {
+    source.assets.forEach((asset, assetIndex) => {
+      if (asset && typeof asset === "object") {
+        visitLayerList((asset as Record<string, unknown>).layers, ["assets", assetIndex, "layers"]);
+      }
+    });
+  }
   return occurrences;
 }
 

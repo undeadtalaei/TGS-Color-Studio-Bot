@@ -26,6 +26,23 @@ export interface VisionImageInput {
   base64: string;
 }
 
+const MAX_VISION_IMAGE_BASE64_LENGTH = 1_400_000;
+const VALID_VISION_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function isValidVisionImageInput(value: unknown): value is VisionImageInput {
+  if (!value || typeof value !== "object") return false;
+  const image = value as Partial<VisionImageInput>;
+  if (typeof image.mimeType !== "string" || typeof image.base64 !== "string") return false;
+  const mimeType = image.mimeType.trim().toLowerCase();
+  const base64 = image.base64;
+  return VALID_VISION_IMAGE_MIME_TYPES.has(mimeType)
+    && base64.length > 20
+    && base64.length <= MAX_VISION_IMAGE_BASE64_LENGTH
+    && base64.length % 4 === 0
+    && BASE64_PATTERN.test(base64);
+}
+
 export interface VisionAnatomyResult {
   ok: boolean;
   profile: PackProfile;
@@ -486,8 +503,8 @@ export async function analyzePackWithVision(params: {
     };
   }
 
-  const validImages = (params.images || [])
-    .filter((img) => img && img.base64 && img.base64.length > 20)
+  const validImages = (Array.isArray(params.images) ? params.images : [])
+    .filter(isValidVisionImageInput)
     .slice(0, 3);
   if (validImages.length === 0) {
     return {

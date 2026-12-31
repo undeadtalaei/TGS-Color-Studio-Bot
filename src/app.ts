@@ -1,3 +1,4 @@
+import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
 import { UserWorkspaceManager, type WorkspacePalette } from "./user-store.js";
@@ -286,11 +287,30 @@ export function createApp(options: CreateAppOptions = {}) {
   const learningInFlight = new Set<string>();
   const reportedStickers = new Set<string>();
   const fxCooldown = new Map<number, number>();
+  const extrasContext = (env: AppEnv): ExtrasContext => ({
+    env,
+    fetchImpl,
+    partsFor: async (setName) => (setName ? (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [] : []),
+    sourceFor: (key, replied) => {
+      const chatId = replied?.chat.id ?? 0;
+      const origin = stickerOriginsByKey.get(key) || resolveStickerOrigin(chatId, replied)?.origin;
+      return origin ? { fileId: origin.fileId, setName: origin.profileSetName || origin.setName, emoji: origin.emoji } : null;
+    },
+    keyFor: (chatId, sticker) => resolveStickerOrigin(chatId, sticker)?.originKey || null,
+    groupEnabled: async (chatId, title) => (await groupStore.getSettings(env, chatId, title, fetchImpl)).enabled,
+    mayUseAi: async (chatId, userId, title) =>
+      (await groupStore.getSettings(env, chatId, title, fetchImpl)).aiAdminsOnly === false || (await isGroupAdmin(env, chatId, userId)),
+    botUsername: () => resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || ""),
+  });
   const FX_MENU_TEXT = "🎇 <b>استودیو افکت</b>\nیک لمس کن تا ساخته بشه. برای حس‌وحال دلخواه هم ریپلای کن: <code>/vibe شب بارونی</code>";
   const fxMenuKeyboard = (originKey: string) => {
     const buttons = FX_PRESETS.map((p) => btnGlass(p.label, { callback_data: `fxr:${originKey}:${p.id}` }));
     const rows = [buttons.slice(0, 3)];
     for (let i = 3; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    rows.push([
+      btnPrimary("🖼 پیش‌نمایش تم‌ها", { callback_data: `pv:${originKey}:0` }),
+      btnPrimary("📦 رنگ کل پک", { callback_data: `pk:${originKey}:menu` }),
+    ]);
     rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
     return { inline_keyboard: rows };
   };
@@ -1124,10 +1144,11 @@ export function createApp(options: CreateAppOptions = {}) {
       await sendChatAction(env.BOT_TOKEN, params.chatId, "typing", fetchImpl, params.threadId);
       const palettes = await askVibePalettes(env, prompt, fetchImpl);
       if (!palettes.length) { await sendMessage(env.BOT_TOKEN, params.chatId, "⚠️ فعلاً نتوانستم پالت مناسبی بسازم. کمی بعد دوباره امتحان کن.", undefined, fetchImpl, { replyToMessageId: params.msg.message_id, messageThreadId: params.threadId }); return { ok: false, handled: "palette_generation_failed" }; }
+      const packKey = resolveStickerOrigin(params.chatId, targetMsg)?.originKey;
       const rows = palettes.slice(0, 3).map((palette, index) => {
         const hex = (value: string) => value.replace(/^#/, "").toUpperCase();
         const encoded = [hex(palette.body), hex(palette.outline), hex(palette.accent), hex(palette.light)].join(":");
-        return [btnSuccess("🎨 اعمال " + (index + 1), { callback_data: ("ws:apply:" + encoded).slice(0, 64) }), btnGlass("💾 ذخیره", { callback_data: ("ws:save:" + encoded).slice(0, 64) })];
+        return [btnSuccess("🎨 اعمال " + (index + 1), { callback_data: ("ws:apply:" + encoded).slice(0, 64) }), btnGlass("💾 ذخیره", { callback_data: ("ws:save:" + encoded).slice(0, 64) }), ...(packKey ? [btnGlass("📦 پک", { callback_data: `pkp:${packKey}:${encoded}`.slice(0, 64) })] : [])];
       });
       const lines = ["✨ <b>وایب</b>", "درخواست: <i>" + escapeHtml(prompt) + "</i>", ""];
       palettes.slice(0, 3).forEach((p, i) => lines.push((i + 1) + ". <b>" + escapeHtml(p.name) + "</b>\n   بدنه " + escapeHtml(p.body) + " · دورخط " + escapeHtml(p.outline) + "\n   اکسنت " + escapeHtml(p.accent) + " · نور " + escapeHtml(p.light)));
@@ -1934,6 +1955,9 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "workspace_palette_applied", label: result.label });
           }
         }
+        const extraCb = await handleExtrasCallback(extrasContext(env), cq);
+        if (extraCb) return c.json(extraCb);
+
         if (data.startsWith("fx:") || data.startsWith("fxr:")) {
           if (isGroupCb) {
             const gSettings = await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl);
@@ -2752,6 +2776,9 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
       }
+
+      const extra = await handleExtrasMessage(extrasContext(env), msg);
+      if (extra) return c.json(extra);
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
       const fx = /^\/(rainbow|disco|pulse|fx)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());

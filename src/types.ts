@@ -87,6 +87,7 @@ export interface TelegramMessage {
   entities?: TelegramMessageEntity[];
   caption_entities?: TelegramMessageEntity[];
   sticker?: TelegramSticker;
+  photo?: Array<{ file_id: string; width: number; height: number }>;
   document?: TelegramDocument;
   reply_to_message?: TelegramMessage;
 }

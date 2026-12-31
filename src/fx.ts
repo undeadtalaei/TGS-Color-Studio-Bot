@@ -314,12 +314,18 @@ function parsePalettes(raw?: string | Array<{ type?: string; text?: string }>): 
 const vibeQuotaCooldown = new Map<string, number>();
 
 /** Three art-directed palettes for a described mood; empty when neither AI nor a built-in matches. */
-export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: FetchLike): Promise<VibePalette[]> {
+export async function askVibePalettes(
+  env: AppEnv,
+  mood: string,
+  fetchImpl: FetchLike,
+  image?: { mimeType: string; base64: string }
+): Promise<VibePalette[]> {
   const prompt = [
     "You are a color art director for animated sticker characters.",
     `Mood or scene (may be Persian): "${mood.slice(0, 200)}"`,
     "Create 3 clearly different palettes. Each needs: name (short, poetic, in Persian), body (main color),",
     "outline (same family, much darker), accent (contrasting details), light (pale glow). Keep the body mid-lightness.",
+    image ? "Base every palette on the dominant colors of the attached photo." : "",
     'Reply ONLY with a JSON array: [{"name":"","body":"#RRGGBB","outline":"#RRGGBB","accent":"#RRGGBB","light":"#RRGGBB"}]',
   ].join("\n");
   const deadline = Date.now() + 15000;
@@ -370,7 +376,7 @@ export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: Fetc
         const data = await post(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           { "x-goog-api-key": key },
-          { contents: [{ parts: [{ text: prompt }] }] },
+          { contents: [{ parts: [{ text: prompt }, ...(image ? [{ inline_data: { mime_type: image.mimeType, data: image.base64 } }] : [])] }] },
           `g:${key.slice(-6)}:${model}`,
           cap
         );
@@ -386,7 +392,15 @@ export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: Fetc
     const data = await post(
       "https://openrouter.ai/api/v1/chat/completions",
       { Authorization: `Bearer ${orKey}`, "X-Title": "TGS Color Studio" },
-      { model: "openrouter/free", messages: [{ role: "user", content: prompt }] },
+      {
+        model: "openrouter/free",
+        messages: [{
+          role: "user",
+          content: image
+            ? [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}` } }]
+            : prompt,
+        }],
+      },
       `or:${orKey.slice(-6)}:free`,
       cap
     );
@@ -407,7 +421,7 @@ export async function askVibePalettes(env: AppEnv, mood: string, fetchImpl: Fetc
     if (orFound.length) return orFound;
   }
 
-  return builtinVibe(mood);
+  return (image ? [] : builtinVibe(mood));
 }
 
 /** One-tap effects shown in the FX menu; none of them needs AI. */

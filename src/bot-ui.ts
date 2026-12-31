@@ -54,6 +54,8 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "studio", description: "تم‌های من" },
   { command: "help", description: "راهنما" },
+  { command: "preview", description: "چند تم کنار هم (ریپلای)" },
+  { command: "recolorpack", description: "رنگ کردن کل پک (ریپلای)" },
 ];
 
 export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
@@ -69,6 +71,9 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "gsettings", description: "تنظیمات گروه (ادمین)" },
   { command: "help", description: "راهنما" },
+  { command: "preview", description: "چند تم کنار هم (ریپلای)" },
+  { command: "recolorpack", description: "رنگ کردن کل پک (ریپلای)" },
+  { command: "challenge", description: "چالش رنگ روزانه" },
 ];
 
 /** In Telegram groups/supergroups, web_app buttons are rejected (BUTTON_TYPE_INVALID); always use url there. */
@@ -324,6 +329,7 @@ export function buildHelpScreen(launchUrl: string): {
     "۱. استیکر متحرک بفرست.",
     "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
     "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
+    "۴. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
   ].join("\n");
 
   return {
@@ -701,6 +707,8 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "• <code>/ai</code> تم‌ها",
     "• <code>/fx</code> افکت‌ها",
     "• <code>/vibe غروب دریا</code> تم دلخواه",
+    "• <code>/preview</code> · <code>/recolorpack</code> · <code>/challenge</code>",
+    "• عکس با کپشن <code>/photo</code> (ریپلای روی استیکر)",
     "",
     "ادمین‌ها: <code>/gsettings</code> · <code>/settheme</code> · <code>/addtogroup</code>",
   ].join("\n");

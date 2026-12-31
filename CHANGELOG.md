@@ -1,6 +1,7 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 ## 2026-12-30
+- New (src/extras.ts, src/challenge-store.ts): /recolorpack (up to 50 animated stickers into a new pack), /preview (2x2 grid, falls back to separate stickers above 64 KB), colors from a photo replying to a sticker (groups need /photo caption), daily group /challenge with encrypted votes.
 - Merged /vibe, /generate, /assistant into one palette card (apply/save); the last two are aliases. AI admin-only group setting now applies to /vibe too.
 - Background publish queue: added PublishJobManager store, runPublishQueueWorker with lease lock and 429 FloodWait recovery, PUBLISH_CRON_SECRET env support, and /api/publish-jobs routes.
 - Pack publish speed & anti-stall: createNewStickerSet now accepts up to 50 stickers in one shot, addStickerToSet fast-fails FloodWait > 4s to the client instead of sleeping into a Vercel timeout, and append chunks honor a 22s server budget with partial progress.

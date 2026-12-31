@@ -53,6 +53,9 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "studio", description: "تم‌های من" },
+  { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
+  { command: "mypack", description: "لینک پک استیکر شخصی" },
+  { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "help", description: "راهنما" },
   { command: "preview", description: "چند تم کنار هم (ریپلای)" },
   { command: "recolorpack", description: "رنگ کردن کل پک (ریپلای)" },
@@ -69,6 +72,9 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
   { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
+  { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
+  { command: "mypack", description: "لینک پک استیکر شخصی" },
+  { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "gsettings", description: "تنظیمات گروه (ادمین)" },
   { command: "help", description: "راهنما" },
   { command: "preview", description: "چند تم کنار هم (ریپلای)" },
@@ -329,7 +335,9 @@ export function buildHelpScreen(launchUrl: string): {
     "۱. استیکر متحرک بفرست.",
     "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
     "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
-    "۴. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
+    "۴. روی هر استیکری ریپلای کن و <code>/save</code> بزن تا به پک شخصی‌ات اضافه شود.",
+    "۵. <code>/mypack</code> لینک پک و <code>/packcount</code> تعداد استیکرها را نشان می‌دهد.",
+    "۶. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
   ].join("\n");
 
   return {
@@ -702,11 +710,13 @@ export function buildGroupHelpScreen(studioUrl: string): {
   replyMarkup: TelegramInlineKeyboardMarkup;
 } {
   const text = [
-    "❓ <b>راهنمای گروه</b> (ریپلای روی استیکر متحرک)",
+    "❓ <b>راهنمای گروه</b>",
     "",
     "• <code>/ai</code> تم‌ها",
     "• <code>/fx</code> افکت‌ها",
     "• <code>/vibe غروب دریا</code> تم دلخواه",
+    "• روی استیکر ریپلای کن: <code>/save</code> ذخیره در پک شخصی",
+    "• <code>/mypack</code> لینک پک · <code>/packcount</code> تعداد",
     "• <code>/preview</code> · <code>/recolorpack</code> · <code>/challenge</code>",
     "• عکس با کپشن <code>/photo</code> (ریپلای روی استیکر)",
     "",

@@ -55,8 +55,8 @@
 - URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/11
 - State: OPEN; not merged.
 - Branch: `test/vision-provider-fallback`.
-- Latest head commit: `c4198d79563f03179da9f81c8efd75263dbfb56c`.
-- Earlier test commit: `ecb60ad2452e3f3c5bbf6f2db70576d6e8334dcb`.
+- Latest head commit at handoff update: `585fe383a774ca889e1511ceb357aab1df004e57`.
+- Earlier test commits: `ecb60ad2452e3f3c5bbf6f2db70576d6e8334dcb`, `c4198d79563f03179da9f81c8efd75263dbfb56c`.
 - Commit message: `test: cover vision provider order and fallback`.
 - Scope: five mocked integration tests in `src/vision-anatomy.test.ts`:
   1. OpenRouter-first selection when explicitly configured.
@@ -66,7 +66,9 @@
   5. Malformed provider JSON classification.
 - No production source behavior was changed in this PR.
 - GitHub Actions run #132 (run ID `52936826520`) completed FAILURE: TypeScript typecheck passed, but the malformed-JSON classification test inherited Gemini model cooldown state from the preceding quota test and received `quota_exceeded` instead of `parse_error`.
-- Fixed the test isolation by giving the parse-classification test a unique mock Gemini API key. Latest head is `c4198d79563f03179da9f81c8efd75263dbfb56c`; a new CI run for this head had not yet appeared at last inspection.
+- Fixed test isolation by giving the parse-classification test a unique mock Gemini API key.
+- GitHub Actions run #135 (run ID `52936985740`) on head `585fe383a774ca889e1511ceb357aab1df004e57` completed SUCCESS. Dependency installation, TypeScript typecheck, unit & route tests, and all job steps passed.
+- GitHub Vercel commit status for this PR head: SUCCESS; target `https://vercel.com/celestial-daa8/tgs-color-studio-bot/GxV1LGb3HVG7XqH1JSHYTGot2AYB`. This is a GitHub-reported Vercel status, not independent proof that the production domain serves this deployment.
 - Vercel Preview Comments check reported SUCCESS, but the combined Vercel commit status was still PENDING. Do not treat the Preview Comments check as deployment success.
 - Do not merge PR #11 without explicit user authorization after reviewing CI.
 
@@ -76,11 +78,9 @@
 - Invalid or whitespace-only `AI_PROVIDER_ORDER` can disable both providers; this remains a separate behavior decision and needs explicit tests or a validation fix after PR #11.
 
 ## Next actions (in order)
-1. Recheck CI for latest PR #11 head `c4198d79563f03179da9f81c8efd75263dbfb56c`; confirm typecheck and tests complete.
-2. If CI fails, inspect annotations, fix the isolated test or code issue, and rerun CI; do not merge while failing or pending.
-3. If CI passes, report the result and wait for explicit user authorization before merging PR #11.
-4. After PR #11 is resolved, independently smoke-test relevant Telegram private-chat and group flows; do not claim these tests until performed.
-5. Then address invalid/whitespace-only `AI_PROVIDER_ORDER` handling with a deliberate validation rule and regression tests.
+1. PR #11 is OPEN, mergeable, and CI run #135 passed; report this and wait for explicit user authorization before merging.
+2. After PR #11 is resolved, independently smoke-test relevant Telegram private-chat and group flows; do not claim these tests until performed.
+3. Then address invalid/whitespace-only `AI_PROVIDER_ORDER` handling with a deliberate validation rule and regression tests.
 
 ## Important known code areas
 - `src/semantic-vision.ts`: semantic model selection, confidence validation, candidate allowlist.
@@ -95,4 +95,4 @@
 ## Chat-to-chat continuation prompt
 Copy the following into a new ChatGPT conversation:
 
-> Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #10 is merged. PR #11 is open on branch test/vision-provider-fallback with mocked provider order/fallback/classification tests. Its first CI run #132 failed only because the parse-classification test reused the Gemini key from the quota test and inherited cooldown state; that test now uses a unique mock key. Latest head is c4198d79563f03179da9f81c8efd75263dbfb56c. Recheck CI for the latest head first. Do not merge PR #11 without explicit user authorization. Preserve the working rules, do not claim deployment or Telegram testing without verification, and update HANDOFF.md with exact current state before finishing.
+> Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #10 is merged. PR #11 is open and mergeable on branch test/vision-provider-fallback with mocked provider order/fallback/classification tests. Its first CI run #132 failed because the parse-classification test inherited Gemini cooldown state; a unique mock key fixed test isolation. CI run #135 on head 585fe383a774ca889e1511ceb357aab1df004e57 passed completely, including typecheck and unit/route tests. Wait for explicit user authorization before merging PR #11. Do not merge PR #11 without explicit user authorization. Preserve the working rules, do not claim deployment or Telegram testing without verification, and update HANDOFF.md with exact current state before finishing.

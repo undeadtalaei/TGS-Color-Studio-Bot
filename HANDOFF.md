@@ -30,20 +30,25 @@
 - Scope: strict finite numeric confidence validation in the inclusive 0–1 range; retain candidate-path allowlisting; add tests for valid/malformed confidence and unknown paths.
 - Merge is verified; production behavior and Telegram workflow have not been independently retested after this merge.
 
-### Current next change — vision cache fingerprint correctness
-- Branch: `fix/vision-cache-image-fingerprint`.
-- Finding: `src/vision-anatomy.ts` previously fingerprinted only the first and last 1024 base64 characters of each image. Two different images with matching edges but different middle content could share a cache key and reuse an incorrect visual-anatomy result.
-- Proposed fix: hash the full base64 image payload, retain MIME type in the key, and add regression tests for middle-only differences, deterministic identical inputs, and MIME-type differences.
-- PR: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/9 (OPEN, not merged).
-- PR head at handoff update: `9d05d2630f6565a647706f00bcf771f13b51b1da`.
-- Vercel status at last check: PENDING. Mergeability had not yet resolved; do not merge until checks are green and GitHub reports mergeable.
+### PR #9 — Complete image cache fingerprint
+- URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/9
+- State: MERGED.
+- Merge commit: `df75be4d70e48cd0830088dfd62071f416502632`.
+- Vercel check: SUCCESS before merge.
+- Scope: full-image cache fingerprint with MIME type plus regression tests for middle-only content differences, deterministic inputs, and MIME type.
+- Production and Telegram behavior have not been independently retested after merge.
+
+## Current audit findings
+- `src/vision-anatomy.ts` validates images only by checking a truthy `base64` field and length > 20; MIME type and base64 alphabet/shape are not validated before provider requests.
+- `fetchWithTimeout` clears its abort timer as soon as `fetch()` resolves headers; later `response.json()` / `response.text()` body consumption is outside the timeout window.
+- Need inspect all call sites and expected image formats before tightening input validation or changing timeout behavior.
 
 ## Next actions (in order)
-1. Recheck PR #9 metadata and latest head SHA.
-2. Recheck Vercel/CI status; wait while pending, fix failures, and merge only after green checks and mergeability.
-3. After merge, verify the merge commit and main branch state.
-4. Continue audit of vision provider fallback, input validation, and timeout behavior in `src/vision-anatomy.ts`.
-5. Update this handoff with exact PR, commit, CI, merge, and deployment state.
+1. Inspect all call sites and image construction for `analyzePackWithVision` to establish accepted MIME types and base64 representation.
+2. Add safe input validation with tests while preserving legitimate Telegram sticker formats.
+3. Fix timeout coverage so response-body reading is also bounded, and add tests for stalled body reads.
+4. Verify provider fallback ordering and failure classification.
+5. Update this handoff with exact PR, CI, merge, and deployment state.
 
 ## Important known code areas
 - `src/semantic-vision.ts`: semantic model selection, confidence validation, candidate allowlist.

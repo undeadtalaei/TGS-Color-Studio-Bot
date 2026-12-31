@@ -275,6 +275,78 @@ export function createApp(options: CreateAppOptions = {}) {
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
   const userStore = new UserWorkspaceManager();
+  const handlePersonalStickerCommand = async (env: AppEnv, command: "save" | "mypack" | "packcount", msg: TelegramMessage, chatId: number, threadId: number | undefined, userId: number): Promise<string> => {
+    const reply = msg.reply_to_message;
+    const replySticker = reply?.sticker;
+    if (!msg.from?.id) {
+      await sendMessage(env.BOT_TOKEN, chatId, "برای ساخت پک اختصاصی، باید پیام با حساب شخصی ارسال شود؛ ارسال ناشناس گروه قابل استفاده نیست.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+      return "personal_pack_anonymous_sender";
+    }
+    const workspace = await userStore.getWorkspace(env, userId, fetchImpl);
+    const replyOpts = { replyToMessageId: msg.message_id, messageThreadId: threadId };
+    if (command === "save") {
+      if (!replySticker || replySticker.type !== "regular") {
+        await sendMessage(env.BOT_TOKEN, chatId, "برای ذخیره، روی یک استیکر معمولی ریپلای کن و <code>/save</code> بفرست. استیکرهای custom emoji و ماسک پشتیبانی نمی‌شوند.", undefined, fetchImpl, replyOpts);
+        return "personal_pack_usage";
+      }
+      if (!env.GITHUB_TOKEN) {
+        await sendMessage(env.BOT_TOKEN, chatId, "⚠️ ذخیره‌سازی دائمی پک شخصی هنوز پیکربندی نشده است. اتصال ذخیره‌ساز GitHub ربات لازم است.", undefined, fetchImpl, replyOpts);
+        return "personal_pack_storage_unavailable";
+      }
+      const format = replySticker.is_video ? "video" : replySticker.is_animated ? "animated" : "static";
+      const item: UploadStickerItem = { fileId: replySticker.file_id, fileName: `${replySticker.file_unique_id}.${format === "video" ? "webm" : format === "animated" ? "tgs" : "webp"}`, emoji: replySticker.emoji || "✨", format };
+      const botName = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl);
+      let pack = workspace.personalStickerPack;
+      let count = 0;
+      if (pack?.name) {
+        try {
+          const current = await getStickerSet(env.BOT_TOKEN, pack.name, fetchImpl);
+          count = current.stickers.length;
+          if (current.stickers.some((sticker) => sticker.file_unique_id === replySticker.file_unique_id)) {
+            await sendMessage(env.BOT_TOKEN, chatId, `این استیکر از قبل داخل پک شخصی‌ات هست.\n📦 <a href="https://t.me/addstickers/${pack.name}">مشاهده پک</a> · ${count} استیکر`, undefined, fetchImpl, replyOpts);
+            return "personal_pack_duplicate";
+          }
+          if (count >= 120) {
+            await sendMessage(env.BOT_TOKEN, chatId, `پک شخصی‌ات به سقف ۱۲۰ استیکر رسیده است.\n📦 <a href="https://t.me/addstickers/${pack.name}">مشاهده پک</a>`, undefined, fetchImpl, replyOpts);
+            return "personal_pack_full";
+          }
+          await addStickerToSet(env.BOT_TOKEN, { userId, name: pack.name, item }, fetchImpl);
+          count += 1;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "Telegram API error";
+          await sendMessage(env.BOT_TOKEN, chatId, `⚠️ افزودن استیکر انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          return "personal_pack_add_failed";
+        }
+      } else {
+        const title = `پک شخصی ${msg.from?.first_name || "کاربر"}`.slice(0, 64);
+        const name = buildUniqueSetName(userId, "my_stickers", botName);
+        try {
+          await createNewStickerSet(env.BOT_TOKEN, { userId, name, title, stickerType: "regular", items: [item] }, fetchImpl);
+          pack = { name, title, count: 1 };
+          count = 1;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "Telegram API error";
+          await sendMessage(env.BOT_TOKEN, chatId, `⚠️ ساخت پک شخصی انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          return "personal_pack_create_failed";
+        }
+      }
+      const saved = await userStore.setPersonalStickerPack(env, userId, { name: pack!.name, title: pack!.title, count }, fetchImpl);
+      const note = saved.persisted ? "" : "\n⚠️ پک ساخته شد، اما ذخیره مشخصات آن در مخزن پایدار تأیید نشد.";
+      await sendMessage(env.BOT_TOKEN, chatId, `✅ استیکر به پک شخصی‌ات اضافه شد!\n📦 <a href="https://t.me/addstickers/${pack!.name}">باز کردن پک من</a>\n🔢 تعداد: ${count}${note}`, undefined, fetchImpl, replyOpts);
+      return "personal_pack_saved";
+    }
+    const pack = workspace.personalStickerPack;
+    if (!pack?.name) {
+      await sendMessage(env.BOT_TOKEN, chatId, "هنوز پک شخصی نداری. روی یک استیکر ریپلای کن و <code>/save</code> بفرست تا ساخته شود.", undefined, fetchImpl, replyOpts);
+      return "personal_pack_empty";
+    }
+    let count = pack.count;
+    try { count = (await getStickerSet(env.BOT_TOKEN, pack.name, fetchImpl)).stickers.length; } catch { /* use saved count when Telegram lookup is temporarily unavailable */ }
+    const link = `https://t.me/addstickers/${pack.name}`;
+    const message = command === "mypack" ? `📦 <b>پک اختصاصی تو</b>\n<a href="${link}">باز کردن پک در تلگرام</a>\n🔢 تعداد استیکرها: ${count}` : `🔢 تعداد استیکرهای پک شخصی: <b>${count}</b>\n<a href="${link}">مشاهده پک</a>`;
+    await sendMessage(env.BOT_TOKEN, chatId, message, undefined, fetchImpl, replyOpts);
+    return command === "mypack" ? "personal_pack_link" : "personal_pack_count";
+  };
   const publishJobStore = new PublishJobManager();
   const learnDrafts = new Map<string, { profile: PackProfile; sampleLottie: Record<string, unknown> | null; thumbImages: VisionImageInput[]; manualMode: boolean; visionNote?: string; updatedAt: number }>();
   const aiFeedbackDrafts = new Map<string, { profile: PackProfile; thumbImages: VisionImageInput[]; origin: StickerOriginRecord; updatedAt: number }>();
@@ -2876,6 +2948,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
         const cmd = parsed?.cmd || "help";
         const arg = parsed?.arg || "";
+        if (cmd === "save" || cmd === "mypack" || cmd === "packcount") {
+          const handled = await handlePersonalStickerCommand(env, cmd, msg, chatId, threadId, senderId);
+          return c.json({ ok: true, handled });
+        }
         const resolvedBot = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
           () => env.BOT_USERNAME || ""
         );
@@ -3462,6 +3538,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
+      if (privCmd && (privCmd.cmd === "save" || privCmd.cmd === "mypack" || privCmd.cmd === "packcount")) {
+        const handled = await handlePersonalStickerCommand(env, privCmd.cmd, msg, chatId, threadId, senderId);
+        return c.json({ ok: true, handled });
+      }
       if (privCmd && (privCmd.cmd === "vibe" || privCmd.cmd === "generate" || privCmd.cmd === "assistant")) {
         const result = await handlePaletteCommand({ chatId, msg, arg: privCmd.arg, senderId, isGroup: false, botUsername: env.BOT_USERNAME || "" });
         return c.json(result);

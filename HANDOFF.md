@@ -39,14 +39,21 @@
 - Production and Telegram behavior have not been independently retested after merge.
 
 ## Current audit findings
-- `src/vision-anatomy.ts` validates images only by checking a truthy `base64` field and length > 20; MIME type and base64 alphabet/shape are not validated before provider requests.
-- `fetchWithTimeout` clears its abort timer as soon as `fetch()` resolves headers; later `response.json()` / `response.text()` body consumption is outside the timeout window.
-- Need inspect all call sites and expected image formats before tightening input validation or changing timeout behavior.
+- PR #9 is merged with full-image cache fingerprints and regression tests.
+- Call-site inspection found Telegram preview thumbnails are capped at 1 MiB and encoded with `bytesToBase64`; supported detected formats are PNG, JPEG, WebP, and GIF.
+- The vision input validator previously did not validate MIME type, base64 syntax, or payload length. A focused validation change is now in progress.
+- `fetchWithTimeout` clears its abort timer as soon as `fetch()` resolves headers; response-body parsing happens afterward and is not covered by the same timeout.
+
+## Current change — validate vision image inputs
+- Branch: `fix/vision-image-input-validation`.
+- Add a shared validator for supported image MIME types, canonical base64, and a 1.4-million-character upper bound (matching the existing 1 MiB thumbnail ceiling with small encoding margin).
+- Add regression tests for supported formats, malformed MIME/base64, incomplete values, and oversized payloads.
+- No PR created yet; typecheck/test results are not yet known.
 
 ## Next actions (in order)
-1. Inspect all call sites and image construction for `analyzePackWithVision` to establish accepted MIME types and base64 representation.
-2. Add safe input validation with tests while preserving legitimate Telegram sticker formats.
-3. Fix timeout coverage so response-body reading is also bounded, and add tests for stalled body reads.
+1. Review the input-validation diff and ensure legitimate Telegram-generated payloads remain accepted.
+2. Open a focused PR and wait for CI/Vercel results.
+3. Fix response-body timeout coverage and test stalled body reads.
 4. Verify provider fallback ordering and failure classification.
 5. Update this handoff with exact PR, CI, merge, and deployment state.
 

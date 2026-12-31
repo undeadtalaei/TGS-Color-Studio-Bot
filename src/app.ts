@@ -3919,7 +3919,7 @@ export function createApp(options: CreateAppOptions = {}) {
         if (inGroup) {
           const semanticSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
           if (!semanticSettings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
-          if ((semanticSettings.adminsOnly || semanticSettings.aiAdminsOnly !== false) &&
+          if (semanticSettings.adminsOnly &&
               msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
             return c.json({ ok: true, ignored: "semantic_ai_admins_only" });
           }

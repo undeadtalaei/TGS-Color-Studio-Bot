@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildVisionCacheKey, fetchWithTimeout, isValidVisionImageInput } from "./vision-anatomy.js";
+import {
+  analyzePackWithVision,
+  buildVisionCacheKey,
+  fetchWithTimeout,
+  isValidVisionImageInput,
+} from "./vision-anatomy.js";
 import type { FetchLike } from "./telegram-api.js";
+import type { AppEnv, PackProfile } from "./types.js";
 
 const emptyParts: Parameters<typeof buildVisionCacheKey>[3] = [];
 
@@ -52,10 +58,9 @@ describe("isValidVisionImageInput", () => {
   });
 });
 
-
 describe("fetchWithTimeout", () => {
   it("aborts when response headers are delayed beyond the timeout", async () => {
-    const fetchImpl = (( _input: RequestInfo | URL, init?: RequestInit) =>
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener(
           "abort",
@@ -84,5 +89,144 @@ describe("fetchWithTimeout", () => {
     await expect(
       fetchWithTimeout(fetchImpl, "https://example.test", {}, 30, (response) => response.text())
     ).rejects.toThrow(/abort/i);
+  });
+});
+
+const visionJson = JSON.stringify({
+  characterNameFa: "کاراکتر آزمایشی",
+  parts: [{ hex: "#112233", role: "body", labelFa: "بدن" }],
+});
+
+function makeProfile(setName: string): PackProfile {
+  return {
+    id: setName,
+    setName,
+    title: "Test pack",
+    icon: "🧪",
+    sampleCount: 1,
+    parts: [{ hex: "#112233", role: "body", coverage: 1, fillCount: 1, strokeCount: 0 }],
+    fingerprint: ["#112233"],
+    preserveProps: true,
+    updatedAt: Date.now(),
+  };
+}
+
+function makeEnv(overrides: Partial<AppEnv> = {}): AppEnv {
+  return {
+    BOT_TOKEN: "test-token",
+    GEMINI_API_KEY: "gemini-test-key",
+    OPENROUTER_API_KEY: "openrouter-test-key",
+    ...overrides,
+  };
+}
+
+function geminiResponse(rawText = visionJson, status = 200): Response {
+  return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: rawText }] } }],
+  }), { status });
+}
+
+function openRouterResponse(rawText = visionJson, status = 200): Response {
+  return new Response(JSON.stringify({
+    choices: [{ message: { content: rawText } }],
+  }), { status });
+}
+
+const validImage = [{ mimeType: "image/png", base64: "QUJDREVGR0hJSktMTU5PUFFS" }];
+
+describe("analyzePackWithVision provider selection and fallback", () => {
+  it("uses OpenRouter first when the provider order explicitly requests it", async () => {
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      return openRouterResponse();
+    };
+
+    const result = await analyzePackWithVision({
+      env: makeEnv({ AI_PROVIDER_ORDER: "openrouter,gemini" }),
+      profile: makeProfile("provider-order-openrouter-first"),
+      images: validImage,
+      fetchImpl,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.model).toMatch(/^openrouter:/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("openrouter.ai");
+  });
+
+  it("falls back from Gemini to OpenRouter when Gemini requests fail", async () => {
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      return url.includes("generativelanguage.googleapis.com")
+        ? new Response("temporary failure", { status: 503 })
+        : openRouterResponse();
+    };
+
+    const result = await analyzePackWithVision({
+      env: makeEnv({ AI_PROVIDER_ORDER: "gemini,openrouter" }),
+      profile: makeProfile("fallback-gemini-to-openrouter"),
+      images: validImage,
+      fetchImpl,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.model).toMatch(/^openrouter:/);
+    expect(calls[0]).toContain("generativelanguage.googleapis.com");
+    expect(calls.some((url) => url.includes("openrouter.ai"))).toBe(true);
+  });
+
+  it("falls back from OpenRouter to Gemini when OpenRouter requests fail", async () => {
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      return url.includes("openrouter.ai")
+        ? new Response("temporary failure", { status: 503 })
+        : geminiResponse();
+    };
+
+    const result = await analyzePackWithVision({
+      env: makeEnv({ AI_PROVIDER_ORDER: "openrouter,gemini" }),
+      profile: makeProfile("fallback-openrouter-to-gemini"),
+      images: validImage,
+      fetchImpl,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.model).toBe("gemini-helium");
+    expect(calls[0]).toContain("openrouter.ai");
+    expect(calls.some((url) => url.includes("generativelanguage.googleapis.com"))).toBe(true);
+  });
+
+  it("classifies exhausted Gemini quota separately from general API errors", async () => {
+    const fetchImpl: FetchLike = async () => new Response("quota exceeded", { status: 429 });
+
+    const result = await analyzePackWithVision({
+      env: makeEnv({ OPENROUTER_API_KEY: "", AI_PROVIDER_ORDER: "gemini" }),
+      profile: makeProfile("failure-classification-quota"),
+      images: validImage,
+      fetchImpl,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("quota_exceeded");
+  });
+
+  it("classifies malformed provider JSON as a parse error", async () => {
+    const fetchImpl: FetchLike = async () => geminiResponse("not valid JSON");
+
+    const result = await analyzePackWithVision({
+      env: makeEnv({ GEMINI_API_KEY: "gemini-parse-test-key", OPENROUTER_API_KEY: "", AI_PROVIDER_ORDER: "gemini" }),
+      profile: makeProfile("failure-classification-parse"),
+      images: validImage,
+      fetchImpl,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("parse_error");
   });
 });

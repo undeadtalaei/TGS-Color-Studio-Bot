@@ -89,6 +89,7 @@ import {
   answerInlineQuery,
   buildUniqueSetName,
   createNewStickerSet,
+  deleteStickerFromSet,
   deleteMessage,
   escapeHtml,
   extractPackNameFromText,
@@ -275,7 +276,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const groupStore = new GroupSettingsManager();
   const packStore = new PackProfileManager();
   const userStore = new UserWorkspaceManager();
-  const handlePersonalStickerCommand = async (env: AppEnv, command: "save" | "mypack" | "packcount", msg: TelegramMessage, chatId: number, threadId: number | undefined, userId: number): Promise<string> => {
+  const handlePersonalStickerCommand = async (env: AppEnv, command: "save" | "delete" | "mypack" | "packcount", msg: TelegramMessage, chatId: number, threadId: number | undefined, userId: number): Promise<string> => {
     const reply = msg.reply_to_message;
     const replySticker = reply?.sticker;
     if (!msg.from?.id) {
@@ -314,7 +315,11 @@ export function createApp(options: CreateAppOptions = {}) {
           count += 1;
         } catch (error) {
           const detail = error instanceof Error ? error.message : "Telegram API error";
-          await sendMessage(env.BOT_TOKEN, chatId, `⚠️ افزودن استیکر انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          if (detail.includes("PEER_ID_INVALID")) {
+            await sendMessage(env.BOT_TOKEN, chatId, `برای مدیریت پک، اول ربات را در پی‌وی فعال کن: <a href="https://t.me/${botName}?start=personal_pack">باز کردن گفت‌وگوی خصوصی ربات</a>؛ سپس <code>/start</code> بفرست و دوباره امتحان کن.`, undefined, fetchImpl, replyOpts);
+          } else {
+            await sendMessage(env.BOT_TOKEN, chatId, `⚠️ افزودن استیکر انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          }
           return "personal_pack_add_failed";
         }
       } else {
@@ -326,7 +331,11 @@ export function createApp(options: CreateAppOptions = {}) {
           count = 1;
         } catch (error) {
           const detail = error instanceof Error ? error.message : "Telegram API error";
-          await sendMessage(env.BOT_TOKEN, chatId, `⚠️ ساخت پک شخصی انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          if (detail.includes("PEER_ID_INVALID")) {
+            await sendMessage(env.BOT_TOKEN, chatId, `برای ساخت پک، اول باید ربات را در گفت‌وگوی خصوصی فعال کنی. از این لینک وارد پی‌وی شو و <code>/start</code> بفرست؛ بعد دوباره روی همان استیکر ریپلای کن و <code>/save</code> بزن.\n<a href="https://t.me/${botName}?start=personal_pack">باز کردن گفت‌وگوی خصوصی ربات</a>`, undefined, fetchImpl, replyOpts);
+          } else {
+            await sendMessage(env.BOT_TOKEN, chatId, `⚠️ ساخت پک شخصی انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+          }
           return "personal_pack_create_failed";
         }
       }
@@ -339,6 +348,29 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!pack?.name) {
       await sendMessage(env.BOT_TOKEN, chatId, "هنوز پک شخصی نداری. روی یک استیکر ریپلای کن و <code>/save</code> بفرست تا ساخته شود.", undefined, fetchImpl, replyOpts);
       return "personal_pack_empty";
+    }
+    if (command === "delete") {
+      if (!replySticker || replySticker.type !== "regular") {
+        await sendMessage(env.BOT_TOKEN, chatId, "برای حذف، روی همان استیکر در پک شخصی‌ات ریپلای کن و <code>/delete</code> بفرست.", undefined, fetchImpl, replyOpts);
+        return "personal_pack_delete_usage";
+      }
+      try {
+        const current = await getStickerSet(env.BOT_TOKEN, pack.name, fetchImpl);
+        const target = current.stickers.find((sticker) => sticker.file_unique_id === replySticker.file_unique_id);
+        if (!target) {
+          await sendMessage(env.BOT_TOKEN, chatId, "این استیکر داخل پک شخصی‌ات پیدا نشد؛ فقط استیکرهای همان پک قابل حذف‌اند.", undefined, fetchImpl, replyOpts);
+          return "personal_pack_delete_not_found";
+        }
+        await deleteStickerFromSet(env.BOT_TOKEN, target.file_id, fetchImpl);
+        const count = Math.max(0, current.stickers.length - 1);
+        await userStore.setPersonalStickerPack(env, userId, { name: pack.name, title: pack.title, count }, fetchImpl);
+        await sendMessage(env.BOT_TOKEN, chatId, `🗑 استیکر از پک شخصی‌ات حذف شد.\n🔢 تعداد باقی‌مانده: ${count}\n<a href="https://t.me/addstickers/${pack.name}">باز کردن پک</a>`, undefined, fetchImpl, replyOpts);
+        return "personal_pack_deleted";
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "Telegram API error";
+        await sendMessage(env.BOT_TOKEN, chatId, `⚠️ حذف استیکر انجام نشد: <code>${escapeHtml(detail.slice(0, 220))}</code>`, undefined, fetchImpl, replyOpts);
+        return "personal_pack_delete_failed";
+      }
     }
     let count = pack.count;
     try { count = (await getStickerSet(env.BOT_TOKEN, pack.name, fetchImpl)).stickers.length; } catch { /* use saved count when Telegram lookup is temporarily unavailable */ }
@@ -2948,7 +2980,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
         const cmd = parsed?.cmd || "help";
         const arg = parsed?.arg || "";
-        if (cmd === "save" || cmd === "mypack" || cmd === "packcount") {
+        if (cmd === "save" || cmd === "delete" || cmd === "mypack" || cmd === "packcount") {
           const handled = await handlePersonalStickerCommand(env, cmd, msg, chatId, threadId, senderId);
           return c.json({ ok: true, handled });
         }
@@ -3538,7 +3570,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
-      if (privCmd && (privCmd.cmd === "save" || privCmd.cmd === "mypack" || privCmd.cmd === "packcount")) {
+      if (privCmd && (privCmd.cmd === "save" || privCmd.cmd === "delete" || privCmd.cmd === "mypack" || privCmd.cmd === "packcount")) {
         const handled = await handlePersonalStickerCommand(env, privCmd.cmd, msg, chatId, threadId, senderId);
         return c.json({ ok: true, handled });
       }

@@ -54,6 +54,7 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "studio", description: "تم‌های من" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
+  { command: "delete", description: "حذف استیکر از پک شخصی (ریپلای)" },
   { command: "mypack", description: "لینک پک استیکر شخصی" },
   { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "help", description: "راهنما" },
@@ -73,6 +74,7 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
+  { command: "delete", description: "حذف استیکر از پک شخصی (ریپلای)" },
   { command: "mypack", description: "لینک پک استیکر شخصی" },
   { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "gsettings", description: "تنظیمات گروه (ادمین)" },
@@ -336,8 +338,9 @@ export function buildHelpScreen(launchUrl: string): {
     "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
     "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
     "۴. روی هر استیکری ریپلای کن و <code>/save</code> بزن تا به پک شخصی‌ات اضافه شود.",
-    "۵. <code>/mypack</code> لینک پک و <code>/packcount</code> تعداد استیکرها را نشان می‌دهد.",
-    "۶. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
+    "۵. برای حذف استیکر از پک، روی آن ریپلای کن و <code>/delete</code> بزن." ,
+    "۶. <code>/mypack</code> لینک پک و <code>/packcount</code> تعداد استیکرها را نشان می‌دهد.",
+    "۷. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
   ].join("\n");
 
   return {
@@ -716,6 +719,7 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "• <code>/fx</code> افکت‌ها",
     "• <code>/vibe غروب دریا</code> تم دلخواه",
     "• روی استیکر ریپلای کن: <code>/save</code> ذخیره در پک شخصی",
+    "• روی استیکر پک خودت ریپلای کن: <code>/delete</code> حذف" ,
     "• <code>/mypack</code> لینک پک · <code>/packcount</code> تعداد",
     "• <code>/preview</code> · <code>/recolorpack</code> · <code>/challenge</code>",
     "• عکس با کپشن <code>/photo</code> (ریپلای روی استیکر)",

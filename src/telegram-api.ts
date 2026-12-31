@@ -395,6 +395,15 @@ export async function addStickerToSet(
   });
 }
 
+export async function deleteStickerFromSet(
+  botToken: string,
+  stickerFileId: string,
+  fetchImpl: FetchLike = fetch
+): Promise<boolean> {
+  if (!stickerFileId.trim()) throw new Error("Sticker file_id is required");
+  return callTelegramApi<boolean>(botToken, "deleteStickerFromSet", { sticker: stickerFileId }, fetchImpl, 1, { timeoutMs: 18_000 });
+}
+
 export function sanitizeEmoji(raw: string | undefined): string {
   const trimmed = (raw || "").trim();
   return trimmed.length > 0 && trimmed.length <= 16 ? trimmed : "✨";

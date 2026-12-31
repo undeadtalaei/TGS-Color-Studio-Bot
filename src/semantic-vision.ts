@@ -80,12 +80,16 @@ export async function selectSemanticLottiePaths(params: {
         const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
         const raw = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
         const parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/\s*```$/, "")) as Partial<SemanticSelection>;
-        const confidence = Number(parsed.confidence || 0);
+        const confidence = typeof parsed.confidence === "number" ? parsed.confidence : Number.NaN;
         const allowed = new Set(candidates.map((candidate) => candidate.path));
-        const targetPaths = Array.isArray(parsed.targetPaths)
-          ? Array.from(new Set(parsed.targetPaths.filter((path): path is string => typeof path === "string" && allowed.has(path))))
-          : [];
-        if (confidence < 0.82 || !targetPaths.length) {
+        const rawPaths = Array.isArray(parsed.targetPaths) ? parsed.targetPaths : [];
+        const targetPaths = Array.from(new Set(
+          rawPaths.filter((path): path is string => typeof path === "string" && allowed.has(path))
+        ));
+        // Reject malformed model output rather than allowing NaN, Infinity, or
+        // out-of-range confidence values to pass the safety threshold.
+        const validConfidence = Number.isFinite(confidence) && confidence >= 0 && confidence <= 1;
+        if (!validConfidence || confidence < 0.82 || !targetPaths.length) {
           return { ok: false, reason: typeof parsed.explanationFa === "string" && parsed.explanationFa.trim()
             ? parsed.explanationFa.trim().slice(0, 180)
             : "بخش موردنظر با اطمینان کافی از بقیه اجزای استیکر قابل تفکیک نبود." };

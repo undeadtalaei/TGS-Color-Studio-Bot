@@ -286,16 +286,20 @@ function parseVisionJson(raw: string): RawGeminiAnatomyJson | null {
   return null;
 }
 
-async function fetchWithTimeout(
+export async function fetchWithTimeout<T>(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
-  timeoutMs = VISION_REQUEST_TIMEOUT_MS
-): Promise<Response> {
+  timeoutMs: number,
+  readBody: (response: Response) => Promise<T>
+): Promise<{ response: Response; body: T }> {
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    return await fetchImpl(url, { ...init, signal: controller?.signal });
+    const response = await fetchImpl(url, { ...init, signal: controller?.signal });
+    // Keep the same abort window alive until the response body has been fully consumed.
+    const body = await readBody(response);
+    return { response, body };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -345,7 +349,7 @@ async function tryOpenRouterVision(params: {
       continue;
     }
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, body: responseBody } = await fetchWithTimeout(
         params.fetchImpl,
         OPENROUTER_CHAT_URL,
         {
@@ -361,7 +365,8 @@ async function tryOpenRouterVision(params: {
             messages: [{ role: "user", content: contentParts }],
           }),
         },
-        Math.min(VISION_REQUEST_TIMEOUT_MS, remaining)
+        Math.min(VISION_REQUEST_TIMEOUT_MS, remaining),
+        (response) => response.text()
       );
       if (res.status === 429) {
         // Free models are rate-limited individually; cool down this key+model and try the next one.
@@ -374,7 +379,7 @@ async function tryOpenRouterVision(params: {
         lastErr = `OpenRouter HTTP ${res.status}`;
         continue;
       }
-      const data = (await res.json()) as {
+      const data = JSON.parse(responseBody) as {
         choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
       };
       const rawContent = data?.choices?.[0]?.message?.content;
@@ -668,7 +673,13 @@ export async function analyzePackWithVision(params: {
         };
 
         try {
-          const res = await fetchWithTimeout(fetchImpl, ep, reqInit, Math.min(VISION_REQUEST_TIMEOUT_MS, remaining));
+          const { response: res, body: responseBody } = await fetchWithTimeout(
+            fetchImpl,
+            ep,
+            reqInit,
+            Math.min(VISION_REQUEST_TIMEOUT_MS, remaining),
+            (response) => response.text()
+          );
 
           if (res.status === 429) {
             setKeyCooldown(cooldownKey, Date.now() + KEY_QUOTA_COOLDOWN_MS);
@@ -680,7 +691,7 @@ export async function analyzePackWithVision(params: {
           if (!res.ok) {
             lastReason = "api_error";
             lastError = `سرویس بینایی موقتاً در دسترس نبود (HTTP ${res.status}) — از موتور داخلی استفاده شد.`;
-            const errBody = await res.text().catch(() => "");
+            const errBody = responseBody;
             if (res.status === 401 || /API_KEY_INVALID|API key not valid/i.test(errBody)) {
               lastError = "کلید Gemini نامعتبر است — از موتور داخلی استفاده شد.";
               break;
@@ -688,7 +699,7 @@ export async function analyzePackWithVision(params: {
             continue;
           }
 
-          const data = (await res.json()) as {
+          const data = JSON.parse(responseBody) as {
             candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
           };
           const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";

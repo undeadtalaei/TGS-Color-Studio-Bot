@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildVisionCacheKey, isValidVisionImageInput } from "./vision-anatomy.js";
+import { buildVisionCacheKey, fetchWithTimeout, isValidVisionImageInput } from "./vision-anatomy.js";
+import type { FetchLike } from "./telegram-api.js";
 
-const emptyParts = [];
+const emptyParts: Parameters<typeof buildVisionCacheKey>[3] = [];
 
 describe("buildVisionCacheKey", () => {
   it("changes when image content differs only in the middle", () => {
@@ -48,5 +49,40 @@ describe("isValidVisionImageInput", () => {
   it("rejects non-object and incomplete inputs", () => {
     expect(isValidVisionImageInput(null)).toBe(false);
     expect(isValidVisionImageInput({ mimeType: "image/png" })).toBe(false);
+  });
+});
+
+
+describe("fetchWithTimeout", () => {
+  it("aborts when response headers are delayed beyond the timeout", async () => {
+    const fetchImpl = (( _input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("The operation was aborted", "AbortError")),
+          { once: true }
+        );
+      })) as FetchLike;
+
+    await expect(
+      fetchWithTimeout(fetchImpl, "https://example.test", {}, 30, (response) => response.text())
+    ).rejects.toThrow(/abort/i);
+  });
+
+  it("keeps the timeout active while a stalled response body is consumed", async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener(
+            "abort",
+            () => controller.error(new DOMException("The operation was aborted", "AbortError")),
+            { once: true }
+          );
+        },
+      }))) as FetchLike;
+
+    await expect(
+      fetchWithTimeout(fetchImpl, "https://example.test", {}, 30, (response) => response.text())
+    ).rejects.toThrow(/abort/i);
   });
 });

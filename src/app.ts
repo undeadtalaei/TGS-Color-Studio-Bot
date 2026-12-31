@@ -1142,7 +1142,9 @@ export function createApp(options: CreateAppOptions = {}) {
         [/بنفش|یاسی/i, "#9565D8"], [/صورتی/i, "#F18AB5"],
         [/نارنجی/i, "#F28C28"], [/سفید/i, "#FFFFFF"], [/مشکی|سیاه/i, "#202020"],
         [/قهوه.?ای/i, "#8B5A2B"], [/خاکستری|طوسی/i, "#888888"],
-        [/فیروزه.?ای/i, "#35BFC1"], [/سبزآبی/i, "#24AFA5"],
+        [/فیروزه.?ای|turquoise/i, "#35BFC1"], [/سبزآبی|teal/i, "#24AFA5"],
+        [/blue/i, "#2878FF"], [/red/i, "#E53945"], [/green/i, "#22A06B"], [/yellow|gold/i, "#F4C542"],
+        [/purple|violet/i, "#9565D8"], [/pink/i, "#F18AB5"], [/orange/i, "#F28C28"], [/white/i, "#FFFFFF"], [/black/i, "#202020"],
       ];
       const colorHex = colorMatch ? normalizeHex(colorMatch[0]) : colorNames.find(([pattern]) => pattern.test(params.instruction))?.[1];
       if (!colorHex) {
@@ -1199,6 +1201,9 @@ export function createApp(options: CreateAppOptions = {}) {
       const edited = recolorLottieSemanticColors(lottie, mappings);
       if (!edited.changedColorValues) throw new Error("هیچ رنگی در بخش تشخیص‌داده‌شده تغییر نکرد.");
       const output = await compressLottieToTgs(edited.lottie);
+      if (output.byteLength > 64 * 1024) {
+        throw new Error("حجم نسخه ویرایش‌شده از محدودیت استیکر متحرک تلگرام بیشتر شد؛ فایل اصلی دست‌نخورده باقی ماند.");
+      }
       await sendSticker(env.BOT_TOKEN, {
         chatId: params.chatId,
         bytes: output,

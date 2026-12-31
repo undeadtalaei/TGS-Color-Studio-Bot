@@ -3080,6 +3080,29 @@ export function createApp(options: CreateAppOptions = {}) {
 
         const cmd = parsed?.cmd || "help";
         const arg = parsed?.arg || "";
+        if (cmd === "edit") {
+          if (!msg.reply_to_message?.sticker?.is_animated) {
+            await sendMessage(env.BOT_TOKEN, chatId, "برای ویرایش، روی یک استیکر متحرک TGS ریپلای کن و بنویس: <code>/edit فقط موهاشو آبی کن</code>.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+            return c.json({ ok: true, handled: "semantic_edit_usage" });
+          }
+          if (!arg) {
+            await sendMessage(env.BOT_TOKEN, chatId, "توضیح تغییر را بعد از دستور بنویس؛ مثلاً <code>/edit فقط موهاشو آبی کن</code>.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+            return c.json({ ok: true, handled: "semantic_edit_missing_instruction" });
+          }
+          const semanticSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+          if (!semanticSettings.enabled) {
+            await sendMessage(env.BOT_TOKEN, chatId, "ویرایش هوشمند در تنظیمات این گروه غیرفعال است.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+            return c.json({ ok: true, ignored: "group_disabled" });
+          }
+          if (semanticSettings.adminsOnly && msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
+            await sendMessage(env.BOT_TOKEN, chatId, "این قابلیت در تنظیمات گروه فقط برای ادمین‌ها فعال است.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+            return c.json({ ok: true, ignored: "semantic_ai_admins_only" });
+          }
+          await sendMessage(env.BOT_TOKEN, chatId, "✅ درخواست ویرایش دریافت شد؛ متوجه شدم، دارم استیکر رو بررسی می‌کنم…", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+          const result = await handleSemanticStickerEdit({ chatId, threadId, msg, instruction: arg });
+          return c.json(result);
+        }
+
         if (cmd === "save" || cmd === "delete" || cmd === "mypack" || cmd === "packcount") {
           const handled = await handlePersonalStickerCommand(env, cmd, msg, chatId, threadId, senderId);
           return c.json({ ok: true, handled });
@@ -3670,6 +3693,19 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // ==== B. PRIVATE CHAT HANDLER ====
       const privCmd = parseSlashCommand(text, env.BOT_USERNAME || "");
+      if (privCmd?.cmd === "edit") {
+        if (!msg.reply_to_message?.sticker?.is_animated) {
+          await sendMessage(env.BOT_TOKEN, chatId, "برای ویرایش، روی یک استیکر متحرک TGS ریپلای کن و بنویس: <code>/edit فقط موهاشو آبی کن</code>.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+          return c.json({ ok: true, handled: "semantic_edit_usage" });
+        }
+        if (!privCmd.arg) {
+          await sendMessage(env.BOT_TOKEN, chatId, "توضیح تغییر را بعد از دستور بنویس؛ مثلاً <code>/edit فقط موهاشو آبی کن</code>.", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+          return c.json({ ok: true, handled: "semantic_edit_missing_instruction" });
+        }
+        await sendMessage(env.BOT_TOKEN, chatId, "✅ درخواست ویرایش دریافت شد؛ متوجه شدم، دارم استیکر رو بررسی می‌کنم…", undefined, fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: threadId });
+        const result = await handleSemanticStickerEdit({ chatId, threadId, msg, instruction: privCmd.arg });
+        return c.json(result);
+      }
       if (privCmd && (privCmd.cmd === "save" || privCmd.cmd === "delete" || privCmd.cmd === "mypack" || privCmd.cmd === "packcount")) {
         const handled = await handlePersonalStickerCommand(env, privCmd.cmd, msg, chatId, threadId, senderId);
         return c.json({ ok: true, handled });

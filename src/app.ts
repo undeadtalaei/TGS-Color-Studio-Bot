@@ -3,6 +3,8 @@ import { runPackTick, tickSecret } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
+import { collectLottieColorOccurrences, recolorLottieSemanticColors } from "./semantic-tgs-edit.js";
+import { selectSemanticLottiePaths } from "./semantic-vision.js";
 import { UserWorkspaceManager, type WorkspacePalette } from "./user-store.js";
 import { PublishJobManager, type PublishJob, type PublishJobItem } from "./publish-job-store.js";
 import { runPublishQueueWorker } from "./publish-worker.js";
@@ -1118,6 +1120,99 @@ export function createApp(options: CreateAppOptions = {}) {
         // Non-fatal
       }
       return null;
+    };
+
+    const handleSemanticStickerEdit = async (params: {
+      chatId: number;
+      threadId?: number;
+      msg: TelegramMessage;
+      instruction: string;
+    }) => {
+      const target = params.msg.reply_to_message;
+      if (!target?.sticker?.is_animated || !target.sticker.file_id) {
+        await sendMessage(env.BOT_TOKEN, params.chatId, "برای ویرایش هوشمند، روی یک استیکر متحرک TGS ریپلای کن و دستور تغییر را بنویس.", undefined, fetchImpl, {
+          replyToMessageId: params.msg.message_id, messageThreadId: params.threadId,
+        });
+        return { ok: false, handled: "semantic_missing_tgs" };
+      }
+      const colorMatch = params.instruction.match(/#(?:[0-9a-f]{3}|[0-9a-f]{6})\b/i);
+      const colorNames: Array<[RegExp, string]> = [
+        [/آبی|سرمه.?ای|نیلی/i, "#2878FF"], [/قرمز|زرشکی/i, "#E53945"],
+        [/سبز|یشمی/i, "#22A06B"], [/زرد|طلایی/i, "#F4C542"],
+        [/بنفش|یاسی/i, "#9565D8"], [/صورتی/i, "#F18AB5"],
+        [/نارنجی/i, "#F28C28"], [/سفید/i, "#FFFFFF"], [/مشکی|سیاه/i, "#202020"],
+        [/قهوه.?ای/i, "#8B5A2B"], [/خاکستری|طوسی/i, "#888888"],
+        [/فیروزه.?ای/i, "#35BFC1"], [/سبزآبی/i, "#24AFA5"],
+      ];
+      const colorHex = colorMatch ? normalizeHex(colorMatch[0]) : colorNames.find(([pattern]) => pattern.test(params.instruction))?.[1];
+      if (!colorHex) {
+        await sendMessage(env.BOT_TOKEN, params.chatId, "رنگ مقصد را مشخص کن؛ مثلاً «فقط موهاشو آبی کن» یا «لباسش رو #2878FF کن».", undefined, fetchImpl, {
+          replyToMessageId: params.msg.message_id, messageThreadId: params.threadId,
+        });
+        return { ok: false, handled: "semantic_color_missing" };
+      }
+      const thumbId = target.sticker.thumbnail?.file_id || target.sticker.thumb?.file_id;
+      if (!thumbId) {
+        await sendMessage(env.BOT_TOKEN, params.chatId, "برای تشخیص دقیق اجزای این استیکر، تصویر پیش‌نمایش در دسترس نیست؛ این استیکر را فعلاً نمی‌توانم با اطمینان ویرایش کنم.", undefined, fetchImpl, {
+          replyToMessageId: params.msg.message_id, messageThreadId: params.threadId,
+        });
+        return { ok: false, handled: "semantic_thumbnail_missing" };
+      }
+      await sendChatAction(env.BOT_TOKEN, params.chatId, "typing", fetchImpl, params.threadId);
+      const [stickerMeta, thumbMeta] = await Promise.all([
+        getFileMeta(env.BOT_TOKEN, target.sticker.file_id, fetchImpl),
+        getFileMeta(env.BOT_TOKEN, thumbId, fetchImpl),
+      ]);
+      if (!stickerMeta.file_path || !thumbMeta.file_path) throw new Error("فایل استیکر یا پیش‌نمایش دریافت نشد.");
+      const [stickerResponse, thumbResponse] = await Promise.all([
+        fetchTelegramFileStream(env.BOT_TOKEN, stickerMeta.file_path, fetchImpl),
+        fetchTelegramFileStream(env.BOT_TOKEN, thumbMeta.file_path, fetchImpl),
+      ]);
+      if (!stickerResponse.ok || !thumbResponse.ok) throw new Error("دانلود استیکر یا پیش‌نمایش ناموفق بود.");
+      const [stickerBytes, thumbBytes] = await Promise.all([
+        stickerResponse.arrayBuffer(), thumbResponse.arrayBuffer(),
+      ]);
+      if (stickerBytes.byteLength > 512 * 1024) throw new Error("حجم فایل TGS از محدودیت پردازش بیشتر است.");
+      const lottie = await decompressTgsToLottie(new Uint8Array(stickerBytes));
+      const occurrences = collectLottieColorOccurrences(lottie);
+      if (!occurrences.length) throw new Error("رنگ‌های قابل‌ویرایش در فایل Lottie پیدا نشدند.");
+      const vision = await selectSemanticLottiePaths({
+        env,
+        instruction: params.instruction,
+        image: {
+          mimeType: guessImageMimeType(thumbMeta.file_path, thumbResponse.headers.get("content-type")),
+          base64: bytesToBase64(new Uint8Array(thumbBytes)),
+        },
+        occurrences,
+        fetchImpl,
+      });
+      if (!vision.ok) {
+        await sendMessage(env.BOT_TOKEN, params.chatId, `⚠️ این بار نتوانستم بخش موردنظر را با اطمینان از بقیه اجزا جدا کنم؛ برای جلوگیری از تغییر اشتباه چیزی دست نزدم.\n${escapeHtml(vision.reason)}`, undefined, fetchImpl, {
+          replyToMessageId: params.msg.message_id, messageThreadId: params.threadId,
+        });
+        return { ok: false, handled: "semantic_target_ambiguous", reason: vision.reason };
+      }
+      const selected = occurrences.filter((item) => vision.selection.targetPaths.includes(item.path));
+      const mappings = Array.from(new Set(selected.map((item) => item.hex))).map((hex) => ({
+        from: hex, to: colorHex, targetPaths: selected.filter((item) => item.hex === hex).map((item) => item.path),
+      }));
+      const edited = recolorLottieSemanticColors(lottie, mappings);
+      if (!edited.changedColorValues) throw new Error("هیچ رنگی در بخش تشخیص‌داده‌شده تغییر نکرد.");
+      const output = await compressLottieToTgs(edited.lottie);
+      await sendSticker(env.BOT_TOKEN, {
+        chatId: params.chatId,
+        bytes: output,
+        emoji: target.sticker.emoji || "✨",
+        replyToMessageId: target.message_id,
+        messageThreadId: params.threadId,
+      }, fetchImpl);
+      return {
+        ok: true,
+        handled: "semantic_tgs_edit",
+        changed: edited.changedColorValues,
+        confidence: vision.selection.confidence,
+        model: vision.model,
+      };
     };
 
     const handleAiCommand = async (params: {
@@ -2957,6 +3052,20 @@ export function createApp(options: CreateAppOptions = {}) {
           );
         }
         return c.json({ ok: true, handled: `fx_${fxName}` });
+      }
+
+      // Natural-language semantic TGS edit: reply to an animated sticker and describe one change.
+      if (text && !text.startsWith("/") && msg.reply_to_message?.sticker?.is_animated) {
+        if (inGroup) {
+          const semanticSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+          if (!semanticSettings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
+          if ((semanticSettings.adminsOnly || semanticSettings.aiAdminsOnly !== false) &&
+              msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
+            return c.json({ ok: true, ignored: "semantic_ai_admins_only" });
+          }
+        }
+        const result = await handleSemanticStickerEdit({ chatId, threadId, msg, instruction: text });
+        return c.json(result);
       }
 
       // ==== A. GROUP & SUPERGROUP ZERO-SPAM HANDLER ====

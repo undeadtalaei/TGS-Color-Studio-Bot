@@ -34,6 +34,7 @@ const PALETTES = FX_PRESETS.filter((p) => p.style.palette);
 const PAGE = 4;
 const PACK_LIMIT = 50;
 const busy = new Set<string>();
+const floodUntil = new Map<number, number>();
 const lastPreview = new Map<number, number>();
 const challenges = new ChallengeStore();
 
@@ -132,11 +133,14 @@ function packMenu(key: string): TelegramInlineKeyboardMarkup {
 }
 
 /** Recolors up to 50 animated stickers of a set into a new pack owned by the person who asked. */
-async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: VibePalette) {
+async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: VibePalette, retry: { data: string; replyTo?: number }) {
   const { env, fetchImpl } = ctx;
   const say = (text: string) => sendMessage(env.BOT_TOKEN, chatId, text, undefined, fetchImpl, { messageThreadId: threadId });
   if (!source.setName) return say("⚠️ این استیکر جزو هیچ پکی نیست.");
   const lock = String(userId);
+  const waitLeft = (floodUntil.get(userId) || 0) - Date.now();
+  // Asking again during a flood wait only makes Telegram extend it.
+  if (waitLeft > 0) return say(`⏳ تلگرام هنوز اجازه نمی‌ده؛ حدود ${Math.ceil(waitLeft / 60_000)} دقیقه دیگه امتحان کن.`);
   if (busy.has(lock)) return say("⏳ پک قبلی‌ات هنوز در حال ساخته شدنه.");
   busy.add(lock);
   try {
@@ -145,7 +149,7 @@ async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number 
     const animated = set.stickers.filter((s) => s.is_animated);
     if (!animated.length) return await say("⚠️ این پک استیکر متحرک (.tgs) نداره.");
     const wanted = animated.slice(0, PACK_LIMIT);
-    const progress = await sendMessage(env.BOT_TOKEN, chatId, `📦 در حال رنگ کردن ${wanted.length} استیکر…`, undefined, fetchImpl, { messageThreadId: threadId });
+    const progress = await sendMessage(env.BOT_TOKEN, chatId, `📦 در حال رنگ کردن ${wanted.length} استیکر…`, undefined, fetchImpl, { messageThreadId: threadId, replyToMessageId: retry.replyTo });
     const update = async (text: string) => {
       if (progress) await editMessageText(env.BOT_TOKEN, { chatId, messageId: progress.message_id, text }, fetchImpl).catch(() => false);
     };
@@ -175,6 +179,16 @@ async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number 
       await createNewStickerSet(env.BOT_TOKEN, { userId, name, title, stickerType: "regular", items }, fetchImpl);
     } catch (err) {
       const raw = err instanceof Error ? err.message : "";
+      const flood = /retry after (\d+)/i.exec(raw);
+      if (flood) {
+        const seconds = Number(flood[1]);
+        floodUntil.set(userId, Date.now() + seconds * 1000);
+        const text = `⏳ تلگرام ساخت پک رو موقتاً محدود کرده.\nحدود ${Math.ceil(seconds / 60)} دقیقه دیگه دکمه‌ی زیر رو بزن (زودتر نزن).`;
+        if (progress) {
+          await editMessageText(env.BOT_TOKEN, { chatId, messageId: progress.message_id, text, replyMarkup: { inline_keyboard: [[button("🔁 دوباره بساز", retry.data)]] } }, fetchImpl).catch(() => false);
+        }
+        return;
+      }
       return await update(
         /PEER_ID_INVALID|user not found|blocked/i.test(raw)
           ? "⚠️ اول در پیوی ربات Start را بزن، بعد دوباره امتحان کن."
@@ -380,7 +394,7 @@ export async function handleExtrasCallback(
       : PALETTES.find((p) => p.id === rest[0])?.style.palette;
     if (!palette) return { ok: true, handled: "pack_unknown" };
     await answer("ساخت پک شروع شد…");
-    await recolorPack(ctx, chatId, threadId, cq.from.id, source, palette);
+    await recolorPack(ctx, chatId, threadId, cq.from.id, source, palette, { data, replyTo: cq.message.reply_to_message?.message_id });
     return { ok: true, handled: "pack_recolor" };
   } catch {
     await answer("انجام نشد؛ دوباره امتحان کن.", true);

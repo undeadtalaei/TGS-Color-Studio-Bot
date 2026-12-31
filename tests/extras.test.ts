@@ -80,3 +80,18 @@ describe("preview", () => {
     expect(String(calls.find((c) => c.method === "sendMessage")?.body)).toContain("fxr:k1:");
   });
 });
+
+describe("flood wait", () => {
+  it("explains the wait and offers a retry button", async () => {
+    const { ctx, calls, ready } = setup();
+    await ready;
+    const normal = ctx.fetchImpl;
+    ctx.fetchImpl = (async (url: string, init?: any) =>
+      String(url).endsWith("createNewStickerSet")
+        ? Response.json({ ok: false, error_code: 429, description: "Too Many Requests: retry after 301" }, { status: 429 })
+        : normal(url, init)) as unknown as typeof fetch;
+    await handleExtrasCallback(ctx, { id: "c", data: "pk:k1:sea", from: { id: 99 }, message: { message_id: 1, chat: { id: 99, type: "private" } } });
+    const edit = calls.filter((c) => c.method === "editMessageText").pop();
+    expect(String(edit?.body)).toContain("pk:k1:sea");
+  });
+});

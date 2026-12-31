@@ -3059,20 +3059,6 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.json({ ok: true, handled: `fx_${fxName}` });
       }
 
-      // Natural-language semantic TGS edit: reply to an animated sticker and describe one change.
-      if (text && !text.startsWith("/") && msg.reply_to_message?.sticker?.is_animated) {
-        if (inGroup) {
-          const semanticSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
-          if (!semanticSettings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
-          if ((semanticSettings.adminsOnly || semanticSettings.aiAdminsOnly !== false) &&
-              msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
-            return c.json({ ok: true, ignored: "semantic_ai_admins_only" });
-          }
-        }
-        const result = await handleSemanticStickerEdit({ chatId, threadId, msg, instruction: text });
-        return c.json(result);
-      }
-
       // ==== A. GROUP & SUPERGROUP ZERO-SPAM HANDLER ====
       if (inGroup) {
         const botUsername =
@@ -3926,6 +3912,20 @@ export function createApp(options: CreateAppOptions = {}) {
           );
           return c.json({ ok: true, handled: "admin_missing_sticker" });
         }
+      }
+
+      // Natural-language semantic TGS edit: reply to an animated sticker and describe one change.
+      if (text && !text.startsWith("/") && msg.reply_to_message?.sticker?.is_animated) {
+        if (inGroup) {
+          const semanticSettings = await groupStore.getSettings(env, chatId, msg.chat.title, fetchImpl);
+          if (!semanticSettings.enabled) return c.json({ ok: true, ignored: "group_disabled" });
+          if ((semanticSettings.adminsOnly || semanticSettings.aiAdminsOnly !== false) &&
+              msg.sender_chat?.id !== chatId && !(await isGroupAdmin(env, chatId, senderId))) {
+            return c.json({ ok: true, ignored: "semantic_ai_admins_only" });
+          }
+        }
+        const result = await handleSemanticStickerEdit({ chatId, threadId, msg, instruction: text });
+        return c.json(result);
       }
 
       const startDeepMatch = text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+pack_([A-Za-z][A-Za-z0-9_]{2,63})$/i);

@@ -1,6 +1,7 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 ## 2026-12-30
+- /recolorpack is now a resumable job (src/pack-jobs.ts, /api/recolor/tick): 10 stickers first, then one by one; waits out Telegram flood timers by self-kicking, scheduled publish tick as backstop, manual resume button.
 - New (src/extras.ts, src/challenge-store.ts): /recolorpack (up to 50 animated stickers into a new pack), /preview (2x2 grid, falls back to separate stickers above 64 KB), colors from a photo replying to a sticker (groups need /photo caption), daily group /challenge with encrypted votes.
 - Merged /vibe, /generate, /assistant into one palette card (apply/save); the last two are aliases. AI admin-only group setting now applies to /vibe too.
 - Background publish queue: added PublishJobManager store, runPublishQueueWorker with lease lock and 429 FloodWait recovery, PUBLISH_CRON_SECRET env support, and /api/publish-jobs routes.

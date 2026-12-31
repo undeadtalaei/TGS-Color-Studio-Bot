@@ -1,3 +1,4 @@
+import { runPackTick, tickSecret } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
@@ -287,7 +288,16 @@ export function createApp(options: CreateAppOptions = {}) {
   const learningInFlight = new Set<string>();
   const reportedStickers = new Set<string>();
   const fxCooldown = new Map<number, number>();
-  const extrasContext = (env: AppEnv): ExtrasContext => ({
+  // Starts the next slice without waiting for it: the called function keeps running on its own.
+  const kickPackTick = async (env: AppEnv, origin: string): Promise<void> => {
+    await fetchImpl(`${origin}/api/recolor/tick`, {
+      method: "POST",
+      headers: { "X-Tick-Secret": await tickSecret(env) },
+      signal: AbortSignal.timeout(1500),
+    }).catch(() => undefined);
+  };
+  const extrasContext = (env: AppEnv, origin: string): ExtrasContext => ({
+    kick: () => kickPackTick(env, origin),
     env,
     fetchImpl,
     partsFor: async (setName) => (setName ? (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [] : []),
@@ -1955,7 +1965,7 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "workspace_palette_applied", label: result.label });
           }
         }
-        const extraCb = await handleExtrasCallback(extrasContext(env), cq);
+        const extraCb = await handleExtrasCallback(extrasContext(env, new URL(c.req.url).origin), cq);
         if (extraCb) return c.json(extraCb);
 
         if (data.startsWith("fx:") || data.startsWith("fxr:")) {
@@ -2777,7 +2787,7 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
       }
 
-      const extra = await handleExtrasMessage(extrasContext(env), msg);
+      const extra = await handleExtrasMessage(extrasContext(env, new URL(c.req.url).origin), msg);
       if (extra) return c.json(extra);
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
@@ -3946,7 +3956,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const isCronTickPath = (path: string, method: string): boolean =>
-    (method === "GET" || method === "POST") && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick");
+    (method === "GET" || method === "POST") && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick" || path === "/api/recolor/tick");
 
   app.use("/api/*", async (c, next) => {
     if (
@@ -4466,6 +4476,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const handlePublishJobsTick = async (c: Context<{ Bindings: AppEnv; Variables: AppVariables }>) => {
+    void kickPackTick(getEnv(c), new URL(c.req.url).origin).catch(() => undefined);
     const env = getEnv(c);
     if (!verifyCronSecret(c, env)) {
       return c.json({ ok: false, error: "Forbidden: invalid cron secret" }, 403);
@@ -4501,6 +4512,20 @@ export function createApp(options: CreateAppOptions = {}) {
   };
 
   // Vercel Schedules sends GET by default for this configured route.
+  app.post("/api/recolor/tick", async (c) => {
+    const env = getEnv(c);
+    if (!env.BOT_TOKEN || c.req.header("X-Tick-Secret") !== (await tickSecret(env))) {
+      return c.json({ ok: false }, 401);
+    }
+    const { pending } = await runPackTick({
+      env,
+      fetchImpl,
+      partsFor: async (setName) => (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [],
+    });
+    if (pending) await kickPackTick(env, new URL(c.req.url).origin);
+    return c.json({ ok: true, pending });
+  });
+
   app.get("/api/publish-jobs/tick", handlePublishJobsTick);
   app.post("/api/publish-jobs/tick", handlePublishJobsTick);
 

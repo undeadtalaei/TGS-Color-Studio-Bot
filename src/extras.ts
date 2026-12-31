@@ -1,12 +1,11 @@
 /** Whole-pack recolor, side-by-side preview, colors from a photo and the daily group challenge. */
 import { ChallengeStore } from "./challenge-store.js";
+import { updateJobs } from "./pack-jobs.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type VibePalette } from "./fx.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "./tgs-analyzer.js";
 import {
   answerCallbackQuery,
   buildUniqueSetName,
-  createNewStickerSet,
-  editMessageText,
   escapeHtml,
   fetchTelegramFileStream,
   getFileMeta,
@@ -28,13 +27,12 @@ export type ExtrasContext = {
   groupEnabled: (chatId: number, title?: string) => Promise<boolean>;
   mayUseAi: (chatId: number, userId: number, title?: string) => Promise<boolean>;
   botUsername: () => Promise<string>;
+  kick: () => Promise<void>;
 };
 
 const PALETTES = FX_PRESETS.filter((p) => p.style.palette);
 const PAGE = 4;
-const PACK_LIMIT = 50;
 const busy = new Set<string>();
-const floodUntil = new Map<number, number>();
 const lastPreview = new Map<number, number>();
 const challenges = new ChallengeStore();
 
@@ -132,74 +130,34 @@ function packMenu(key: string): TelegramInlineKeyboardMarkup {
   return { inline_keyboard: rows };
 }
 
-/** Recolors up to 50 animated stickers of a set into a new pack owned by the person who asked. */
-async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: VibePalette, retry: { data: string; replyTo?: number }) {
+/** Queues a whole-pack recolor; the tick endpoint does the work and resumes after flood timers. */
+async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: VibePalette) {
   const { env, fetchImpl } = ctx;
   const say = (text: string) => sendMessage(env.BOT_TOKEN, chatId, text, undefined, fetchImpl, { messageThreadId: threadId });
-  if (!source.setName) return say("⚠️ این استیکر جزو هیچ پکی نیست.");
-  const lock = String(userId);
-  const waitLeft = (floodUntil.get(userId) || 0) - Date.now();
-  // Asking again during a flood wait only makes Telegram extend it.
-  if (waitLeft > 0) return say(`⏳ تلگرام هنوز اجازه نمی‌ده؛ حدود ${Math.ceil(waitLeft / 60_000)} دقیقه دیگه امتحان کن.`);
-  if (busy.has(lock)) return say("⏳ پک قبلی‌ات هنوز در حال ساخته شدنه.");
-  busy.add(lock);
-  try {
-    const started = Date.now();
-    const set = await getStickerSet(env.BOT_TOKEN, source.setName, fetchImpl);
-    const animated = set.stickers.filter((s) => s.is_animated);
-    if (!animated.length) return await say("⚠️ این پک استیکر متحرک (.tgs) نداره.");
-    const wanted = animated.slice(0, PACK_LIMIT);
-    const progress = await sendMessage(env.BOT_TOKEN, chatId, `📦 در حال رنگ کردن ${wanted.length} استیکر…`, undefined, fetchImpl, { messageThreadId: threadId, replyToMessageId: retry.replyTo });
-    const update = async (text: string) => {
-      if (progress) await editMessageText(env.BOT_TOKEN, { chatId, messageId: progress.message_id, text }, fetchImpl).catch(() => false);
-    };
-    const parts = await ctx.partsFor(source.setName);
-    const items: Array<{ bytes: Uint8Array; fileName: string; emoji: string }> = [];
-    // Stop early enough to still upload the pack within the serverless time limit.
-    for (let i = 0; i < wanted.length && Date.now() - started < 32_000; i += 6) {
-      const done = await Promise.all(
-        wanted.slice(i, i + 6).map(async (sticker, j) => {
-          try {
-            const lottie = await loadLottie(ctx, sticker.file_id);
-            const bytes = await compressLottieToTgs(makeRainbowLottie(lottie, parts, { palette }).lottie);
-            return bytes.byteLength <= 64 * 1024 ? { bytes, fileName: `s${i + j}.tgs`, emoji: sticker.emoji || "✨" } : null;
-          } catch {
-            return null;
-          }
-        })
-      );
-      for (const item of done) if (item) items.push(item);
-      if (i && i % 18 === 0) await update(`📦 ${items.length} از ${wanted.length} آماده شد…`);
-    }
-    if (!items.length) return await update("⚠️ هیچ استیکری آماده نشد؛ دوباره امتحان کن.");
-    const botName = await ctx.botUsername();
-    const title = `${palette.name} • ${set.title}`.slice(0, 64);
-    const name = buildUniqueSetName(userId, set.name, botName);
-    try {
-      await createNewStickerSet(env.BOT_TOKEN, { userId, name, title, stickerType: "regular", items }, fetchImpl);
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : "";
-      const flood = /retry after (\d+)/i.exec(raw);
-      if (flood) {
-        const seconds = Number(flood[1]);
-        floodUntil.set(userId, Date.now() + seconds * 1000);
-        const text = `⏳ تلگرام ساخت پک رو موقتاً محدود کرده.\nحدود ${Math.ceil(seconds / 60)} دقیقه دیگه دکمه‌ی زیر رو بزن (زودتر نزن).`;
-        if (progress) {
-          await editMessageText(env.BOT_TOKEN, { chatId, messageId: progress.message_id, text, replyMarkup: { inline_keyboard: [[button("🔁 دوباره بساز", retry.data)]] } }, fetchImpl).catch(() => false);
-        }
-        return;
-      }
-      return await update(
-        /PEER_ID_INVALID|user not found|blocked/i.test(raw)
-          ? "⚠️ اول در پیوی ربات Start را بزن، بعد دوباره امتحان کن."
-          : `⚠️ ساخت پک ناموفق بود: <code>${escapeHtml(raw.slice(0, 150))}</code>`
-      );
-    }
-    const note = items.length < animated.length ? `\n(${items.length} استیکر از ${animated.length} استیکر متحرک)` : "";
-    await update(`✅ <b>پک جدیدت آماده است</b>${note}\nhttps://t.me/addstickers/${name}`);
-  } finally {
-    busy.delete(lock);
+  if (!source.setName) return void (await say("⚠️ این استیکر جزو هیچ پکی نیست."));
+  const running = await updateJobs(env, fetchImpl, (jobs) => Boolean(jobs[String(userId)]), false);
+  if (running) {
+    await say("⏳ پک قبلی‌ات هنوز در حال ساخته شدنه و خودش ادامه پیدا می‌کنه.");
+    return ctx.kick();
   }
+  const set = await getStickerSet(env.BOT_TOKEN, source.setName, fetchImpl);
+  if (!set.stickers.some((s) => s.is_animated)) return void (await say("⚠️ این پک استیکر متحرک (.tgs) نداره."));
+  const progress = await say("📦 ساخت پک شروع شد. لازم نیست کاری کنی؛ وقتی تموم شد لینکش رو می‌فرستم.");
+  const job = {
+    userId,
+    chatId,
+    threadId,
+    messageId: progress?.message_id,
+    source: source.setName,
+    name: buildUniqueSetName(userId, set.name, await ctx.botUsername()),
+    title: `${palette.name} • ${set.title}`.slice(0, 64),
+    palette,
+    skipped: 0,
+    nextAt: 0,
+    leaseUntil: 0,
+  };
+  await updateJobs(env, fetchImpl, (jobs) => void (jobs[String(userId)] = job));
+  await ctx.kick();
 }
 
 async function paletteFromPhoto(ctx: ExtrasContext, msg: TelegramMessage, sticker: TelegramMessage, hint: string) {
@@ -333,7 +291,7 @@ export async function handleExtrasCallback(
   cq: { id: string; data?: string; from: { id: number }; message?: TelegramMessage }
 ): Promise<{ ok: true; handled: string } | null> {
   const data = cq.data || "";
-  if (!/^(pv|pk|pkp|ch):/.test(data) || !cq.message) return null;
+  if (!/^(pv|pk|pkp|pkr|ch):/.test(data) || !cq.message) return null;
   const { env, fetchImpl } = ctx;
   const chatId = cq.message.chat.id;
   const threadId = cq.message.message_thread_id;
@@ -341,6 +299,11 @@ export async function handleExtrasCallback(
     answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text, showAlert }, fetchImpl).catch(() => undefined);
   const [kind, key, ...rest] = data.split(":");
   try {
+    if (kind === "pkr") {
+      await answer("دارم ادامه می‌دم…");
+      await ctx.kick();
+      return { ok: true, handled: "pack_resume" };
+    }
     if (kind === "ch") {
       const messageId = cq.message.message_id;
       const count = await challenges.update(env, challengeDay().day, chatId, (board) => {
@@ -394,7 +357,7 @@ export async function handleExtrasCallback(
       : PALETTES.find((p) => p.id === rest[0])?.style.palette;
     if (!palette) return { ok: true, handled: "pack_unknown" };
     await answer("ساخت پک شروع شد…");
-    await recolorPack(ctx, chatId, threadId, cq.from.id, source, palette, { data, replyTo: cq.message.reply_to_message?.message_id });
+    await recolorPack(ctx, chatId, threadId, cq.from.id, source, palette);
     return { ok: true, handled: "pack_recolor" };
   } catch {
     await answer("انجام نشد؛ دوباره امتحان کن.", true);

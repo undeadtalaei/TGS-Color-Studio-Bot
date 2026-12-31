@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ChallengeStore } from "../src/challenge-store.js";
 import { buildGridLottie, challengeDay, handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "../src/extras.js";
+import { runPackTick } from "../src/pack-jobs.js";
 import { compressLottieToTgs } from "../src/tgs-analyzer.js";
 
 const lottie = { v: "5.5.2", fr: 60, ip: 0, op: 60, w: 512, h: 512, assets: [{ id: "a", layers: [] }], layers: [{ ty: 0, refId: "a", ind: 1 }] };
@@ -27,6 +28,7 @@ function setup(stickers = 3) {
     groupEnabled: async () => true,
     mayUseAi: async () => false,
     botUsername: async () => "testbot",
+    kick: async () => undefined,
   };
   const ready = compressLottieToTgs({ ...lottie, assets: [], layers: [{ ty: 4, shapes: [{ ty: "fl", c: { a: 0, k: [1, 0.6, 0, 1] } }] }] }).then((b) => (tgs = b));
   return { ctx, calls, ready };
@@ -38,16 +40,6 @@ describe("extras", () => {
     expect(grid.layers).toHaveLength(4);
     expect(new Set(grid.assets.map((a: any) => a.id)).size).toBe(8);
     expect(grid.layers[3].ks.p.k).toEqual([256, 256, 0]);
-  });
-
-  it("creates a new pack from every animated sticker", async () => {
-    const { ctx, calls, ready } = setup();
-    await ready;
-    const res = await handleExtrasCallback(ctx, { id: "c", data: "pk:k1:sea", from: { id: 5 }, message: { message_id: 1, chat: { id: 5, type: "private" } } });
-    expect(res?.handled).toBe("pack_recolor");
-    const created = calls.find((c) => c.method === "createNewStickerSet");
-    expect(created).toBeTruthy();
-    expect(calls.filter((c) => c.method === "getFile")).toHaveLength(3);
   });
 
   it("stays silent for plain photos in groups", async () => {
@@ -81,17 +73,42 @@ describe("preview", () => {
   });
 });
 
-describe("flood wait", () => {
-  it("explains the wait and offers a retry button", async () => {
-    const { ctx, calls, ready } = setup();
+
+describe("whole pack job", () => {
+  it("waits out a flood limit and finishes by itself", async () => {
+    const { ctx, calls, ready } = setup(12);
     await ready;
     const normal = ctx.fetchImpl;
-    ctx.fetchImpl = (async (url: string, init?: any) =>
-      String(url).endsWith("createNewStickerSet")
-        ? Response.json({ ok: false, error_code: 429, description: "Too Many Requests: retry after 301" }, { status: 429 })
-        : normal(url, init)) as unknown as typeof fetch;
-    await handleExtrasCallback(ctx, { id: "c", data: "pk:k1:sea", from: { id: 99 }, message: { message_id: 1, chat: { id: 99, type: "private" } } });
-    const edit = calls.filter((c) => c.method === "editMessageText").pop();
-    expect(String(edit?.body)).toContain("pk:k1:sea");
+    let made = 0;
+    let flooded = false;
+    ctx.fetchImpl = (async (url: string, init?: any) => {
+      const method = String(url).split("/").pop()!.split("?")[0];
+      if (method === "createNewStickerSet") made = 10;
+      if (method === "addStickerToSet") {
+        if (!flooded) {
+          flooded = true;
+          return Response.json({ ok: false, error_code: 429, description: "Too Many Requests: retry after 30" }, { status: 429 });
+        }
+        made++;
+      }
+      if (method === "getStickerSet" && String(init?.body).includes("_by_testbot")) {
+        return Response.json({ ok: true, result: { name: "n", title: "n", stickers: Array(made).fill({}) } });
+      }
+      return normal(url, init);
+    }) as unknown as typeof fetch;
+    await handleExtrasCallback(ctx, { id: "c", data: "pk:k1:sea", from: { id: 5 }, message: { message_id: 1, chat: { id: 5, type: "private" } } });
+    let clock = Date.now();
+    const realNow = Date.now;
+    Date.now = () => clock;
+    try {
+      const deps = { env: ctx.env, fetchImpl: ctx.fetchImpl, partsFor: ctx.partsFor, sleep: async (ms: number) => void (clock += ms) };
+      let pending = true;
+      for (let i = 0; i < 5 && pending; i++) pending = (await runPackTick(deps)).pending;
+      expect(pending).toBe(false);
+    } finally {
+      Date.now = realNow;
+    }
+    expect(made).toBe(12);
+    expect(String(calls.filter((c) => c.method === "sendMessage").pop()?.body)).toContain("t.me/addstickers/");
   });
 });

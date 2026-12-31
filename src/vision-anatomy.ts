@@ -124,10 +124,10 @@ function fastHash(str: string): string {
   return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${str.length}`;
 }
 
-function buildCacheKey(model: string, setName: string, images: VisionImageInput[], parts: PackColorPart[]): string {
-  const imgSig = images
-    .map((img) => `${img.mimeType}:${fastHash(img.base64.slice(0, 1024) + img.base64.slice(-1024))}`)
-    .join("|");
+export function buildVisionCacheKey(model: string, setName: string, images: VisionImageInput[], parts: PackColorPart[]): string {
+  // Hash the complete encoded image. Prefix/suffix sampling can collide when only
+  // the middle of two images differs, returning an incorrect cached anatomy result.
+  const imgSig = images.map((img) => `${img.mimeType}:${fastHash(img.base64)}`).join("|");
   const hexSig = parts.slice(0, 12).map((p) => `${normalizeHex(p.hex)}:${p.fillCount}:${p.strokeCount}`).join(",");
   return `${model}::${setName.toLowerCase()}::${hexSig}::${imgSig}`;
 }
@@ -501,7 +501,7 @@ export async function analyzePackWithVision(params: {
 
   const model = (params.env.GEMINI_VISION_MODEL || DEFAULT_GEMINI_MODEL).trim();
   const feedbackText = (params.correctionText || "").trim().slice(0, 1600);
-  const baseCacheKey = buildCacheKey(model, params.profile.setName, validImages, params.profile.parts);
+  const baseCacheKey = buildVisionCacheKey(model, params.profile.setName, validImages, params.profile.parts);
   const cacheKey = feedbackText ? `${baseCacheKey}::feedback:${fastHash(feedbackText)}` : baseCacheKey;
 
   const cached = readCache(cacheKey);

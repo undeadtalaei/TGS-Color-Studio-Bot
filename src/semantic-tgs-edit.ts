@@ -3,12 +3,23 @@ import { normalizeHex } from "./tgs-analyzer.js";
 export interface SemanticColorMapping {
   from: string;
   to: string;
+  /** Optional JSON-style paths returned by collectLottieColorOccurrences. */
+  targetPaths?: string[];
 }
 
 export interface SemanticRecolorResult {
   lottie: Record<string, unknown>;
   changedColorValues: number;
   matchedSourceColors: string[];
+}
+
+export interface LottieColorOccurrence {
+  path: string;
+  hex: string;
+  property: "fill" | "stroke" | "unknown";
+  layerIndex: number | null;
+  layerName?: string;
+  shapeName?: string;
 }
 
 function hexToLottieColor(hex: string): [number, number, number] {
@@ -24,60 +35,108 @@ function colorArrayToHex(value: unknown): string | null {
   if (!Array.isArray(value) || value.length < 3) return null;
   const channels = value.slice(0, 3).map(Number);
   if (channels.some((channel) => !Number.isFinite(channel))) return null;
-  const scaled = channels.map((channel) => Math.max(0, Math.min(1, channel)));
-  const hex = scaled
-    .map((channel) => Math.round(channel * 255).toString(16).padStart(2, "0"))
+  const hex = channels
+    .map((channel) => Math.round(Math.max(0, Math.min(1, channel)) * 255).toString(16).padStart(2, "0"))
     .join("")
     .toUpperCase();
   return `#${hex}`;
 }
 
+function pointer(path: Array<string | number>): string {
+  return "/" + path.map((part) => String(part).replace(/~/g, "~0").replace(/\//g, "~1")).join("/");
+}
+
+/** Enumerates solid fill/stroke color values, including animated keyframe values. */
+export function collectLottieColorOccurrences(source: Record<string, unknown>): LottieColorOccurrence[] {
+  const occurrences: LottieColorOccurrence[] = [];
+  const layers = Array.isArray(source.layers) ? source.layers : [];
+
+  const walk = (
+    value: unknown,
+    path: Array<string | number>,
+    layerIndex: number | null,
+    layerName?: string,
+    shapeName?: string,
+    property: "fill" | "stroke" | "unknown" = "unknown",
+    inColorValue = false
+  ): void => {
+    if (Array.isArray(value)) {
+      if (inColorValue) {
+        const hex = colorArrayToHex(value);
+        if (hex) occurrences.push({ path: pointer(path), hex, property, layerIndex, layerName, shapeName });
+      }
+      value.forEach((child, index) => walk(child, [...path, index], layerIndex, layerName, shapeName, property, inColorValue));
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const obj = value as Record<string, unknown>;
+    const ty = String(obj.ty || "").toLowerCase();
+    const nextProperty: "fill" | "stroke" | "unknown" =
+      ty === "fl" || ty === "gf" ? "fill" : ty === "st" || ty === "gs" ? "stroke" : property;
+    const nextShapeName = typeof obj.nm === "string" ? obj.nm : shapeName;
+    for (const [key, child] of Object.entries(obj)) {
+      const isColorProperty = key === "c" && (ty === "fl" || ty === "st" || ty === "gf" || ty === "gs");
+      walk(child, [...path, key], layerIndex, layerName, nextShapeName, nextProperty, isColorProperty || (inColorValue && key !== "a"));
+    }
+  };
+
+  layers.forEach((layer, index) => {
+    const obj = layer && typeof layer === "object" ? (layer as Record<string, unknown>) : {};
+    walk(layer, ["layers", index], index, typeof obj.nm === "string" ? obj.nm : undefined);
+  });
+  return occurrences;
+}
+
 /**
- * Recolors exact Lottie solid-fill/stroke color values without changing layer
+ * Recolors selected Lottie solid-fill/stroke color values without changing layer
  * transforms, timing, keyframes, masks, or animation structure.
  *
- * The caller is responsible for selecting semantically correct source colors.
- * This deliberately does not guess which shapes represent a requested body part.
+ * targetPaths scopes a mapping to exact color-value paths, preventing an equal
+ * color used by an unrelated shape from being changed accidentally.
  */
 export function recolorLottieSemanticColors(
   source: Record<string, unknown>,
   mappings: SemanticColorMapping[]
 ): SemanticRecolorResult {
-  const normalizedMappings = new Map<string, [number, number, number]>();
-  for (const mapping of mappings) {
-    const from = normalizeHex(mapping.from);
-    const to = normalizeHex(mapping.to);
-    if (from === "#000000" && !/^#?0{3}(?:0{3})?$/i.test(mapping.from.trim())) continue;
-    normalizedMappings.set(from, hexToLottieColor(to));
-  }
-
+  const normalizedMappings = mappings.map((mapping) => ({
+    from: normalizeHex(mapping.from),
+    to: hexToLottieColor(normalizeHex(mapping.to)),
+    targetPaths: mapping.targetPaths ? new Set(mapping.targetPaths) : null,
+  }));
   const matched = new Set<string>();
   let changedColorValues = 0;
 
-  const visit = (value: unknown, inColorProperty = false): unknown => {
+  const visit = (value: unknown, path: Array<string | number>, inColorProperty = false): unknown => {
     if (Array.isArray(value)) {
       if (inColorProperty) {
         const hex = colorArrayToHex(value);
-        const replacement = hex ? normalizedMappings.get(hex) : undefined;
-        if (hex && replacement) {
+        const match = hex
+          ? normalizedMappings.find((mapping) =>
+              mapping.from === hex && (!mapping.targetPaths || mapping.targetPaths.has(pointer(path)))
+            )
+          : undefined;
+        if (hex && match) {
           matched.add(hex);
           changedColorValues++;
-          return [replacement[0], replacement[1], replacement[2], ...value.slice(3)];
+          return [match.to[0], match.to[1], match.to[2], ...value.slice(3)];
         }
       }
-      return value.map((item) => visit(item, inColorProperty));
+      return value.map((item, index) => visit(item, [...path, index], inColorProperty));
     }
     if (!value || typeof value !== "object") return value;
 
+    const obj = value as Record<string, unknown>;
+    const ty = String(obj.ty || "").toLowerCase();
     const output: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      output[key] = visit(child, inColorProperty || key === "c");
+    for (const [key, child] of Object.entries(obj)) {
+      const isColorProperty = key === "c" && (ty === "fl" || ty === "st" || ty === "gf" || ty === "gs");
+      output[key] = visit(child, [...path, key], isColorProperty || (inColorProperty && key !== "a"));
     }
     return output;
   };
 
   return {
-    lottie: visit(source) as Record<string, unknown>,
+    lottie: visit(source, []) as Record<string, unknown>,
     changedColorValues,
     matchedSourceColors: Array.from(matched),
   };

@@ -1,4 +1,5 @@
 /** Whole-pack recolor, side-by-side preview, colors from a photo and the daily group challenge. */
+import { sourceLink } from "./card-source.js";
 import { ChallengeStore } from "./challenge-store.js";
 import { updateJobs } from "./pack-jobs.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type VibePalette } from "./fx.js";
@@ -179,7 +180,7 @@ async function paletteFromPhoto(ctx: ExtrasContext, msg: TelegramMessage, sticke
   const hex = (p: VibePalette) => [p.body, p.outline, p.accent, p.light].map((h) => h.slice(1).toUpperCase()).join(":");
   const rows = palettes.map((p, i) => [button(`🎨 اعمال ${i + 1}`, `ws:apply:${hex(p)}`), button(`📦 کل پک ${i + 1}`, `pkp:${key}:${hex(p)}`)]);
   const lines = ["📷 <b>رنگ‌های عکس تو</b>", ...palettes.map((p, i) => `${i + 1}. ${escapeHtml(p.name)}`)];
-  await sendMessage(env.BOT_TOKEN, chatId, lines.join("\n"), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: sticker.message_id, messageThreadId: threadId });
+  await sendMessage(env.BOT_TOKEN, chatId, lines.join("\n") + sourceLink(sticker.sticker!.file_id, sticker.sticker!.set_name), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: sticker.message_id, messageThreadId: threadId });
 }
 
 async function challenge(ctx: ExtrasContext, msg: TelegramMessage, arg: string) {
@@ -331,7 +332,7 @@ export async function handleExtrasCallback(
       await answer("ربات در این گروه خاموشه.", true);
       return { ok: true, handled: "group_disabled" };
     }
-    const source = ctx.sourceFor(key, cq.message.reply_to_message);
+    const source = ctx.sourceFor(key, cq.message.reply_to_message) || ctx.sourceFor(key, cq.message);
     if (!source) {
       await answer("استیکر اصلی پیدا نشد؛ دوباره بفرستش.", true);
       return { ok: true, handled: "extras_no_source" };

@@ -61,6 +61,7 @@ export interface TelegramStickerSet {
 }
 
 export interface TelegramMessageEntity {
+  url?: string;
   type: string;
   offset: number;
   length: number;

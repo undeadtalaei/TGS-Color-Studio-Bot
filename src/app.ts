@@ -1,3 +1,4 @@
+import { readSourceLink, sourceLink } from "./card-source.js";
 import { runPackTick, tickSecret } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
@@ -302,7 +303,7 @@ export function createApp(options: CreateAppOptions = {}) {
     fetchImpl,
     partsFor: async (setName) => (setName ? (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [] : []),
     sourceFor: (key, replied) => {
-      const chatId = replied?.chat.id ?? 0;
+      const chatId = replied?.chat?.id ?? 0;
       const origin = stickerOriginsByKey.get(key) || resolveStickerOrigin(chatId, replied)?.origin;
       return origin ? { fileId: origin.fileId, setName: origin.profileSetName || origin.setName, emoji: origin.emoji } : null;
     },
@@ -380,13 +381,14 @@ export function createApp(options: CreateAppOptions = {}) {
     if (byUniq) {
       return { origin: byUniq, originKey: makeOriginKey(byUniq), fromRegistry: true };
     }
-    const extracted = extractTgsFileFromMessage(targetMsg);
+    const linked = readSourceLink(targetMsg);
+    const extracted = extractTgsFileFromMessage(targetMsg) || (linked ? { fileId: linked.fileId, fileName: "sticker.tgs" } : null);
     if (!extracted) return null;
     const fresh: StickerOriginRecord = {
       fileId: extracted.fileId,
       fileName: extracted.fileName,
       fileUniqueId: targetMsg.sticker?.file_unique_id,
-      setName: targetMsg.sticker?.set_name,
+      setName: targetMsg.sticker?.set_name || linked?.setName,
       emoji: targetMsg.sticker?.emoji || "✨",
       thumbFileId: targetMsg.sticker?.thumbnail?.file_id || targetMsg.sticker?.thumb?.file_id,
       createdAt: Date.now(),
@@ -1164,7 +1166,7 @@ export function createApp(options: CreateAppOptions = {}) {
       palettes.slice(0, 3).forEach((p, i) => lines.push((i + 1) + ". <b>" + escapeHtml(p.name) + "</b>\n   بدنه " + escapeHtml(p.body) + " · دورخط " + escapeHtml(p.outline) + "\n   اکسنت " + escapeHtml(p.accent) + " · نور " + escapeHtml(p.light)));
       lines.push("", "برای دیدن نتیجه «اعمال» را بزن؛ برای نگه‌داری در فضای شخصی «ذخیره» را انتخاب کن.");
       await userStore.recordActivity(env, params.senderId, "generated", prompt, fetchImpl);
-      await sendMessage(env.BOT_TOKEN, params.chatId, lines.join("\n"), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: targetMsg.message_id, messageThreadId: params.threadId });
+      await sendMessage(env.BOT_TOKEN, params.chatId, lines.join("\n") + sourceLink(extractTgsFileFromMessage(targetMsg)!.fileId, targetMsg.sticker?.set_name), { inline_keyboard: rows }, fetchImpl, { replyToMessageId: targetMsg.message_id, messageThreadId: params.threadId });
       return { ok: true, handled: "ai_theme_generated", count: Math.min(3, palettes.length) };
     };
     // ---- 1. Group Membership Welcome Card (my_chat_member) ----
@@ -1949,7 +1951,7 @@ export function createApp(options: CreateAppOptions = {}) {
             let palette: WorkspacePalette | null = null;
             if (action === "apply") { const hexes = parts.slice(2, 6); if (hexes.length === 4 && hexes.every((h) => /^[0-9A-F]{6}$/.test(h))) palette = { name: "تم سفارشی AI", body: "#" + hexes[0], outline: "#" + hexes[1], accent: "#" + hexes[2], light: "#" + hexes[3] }; }
             else { const workspace = await userStore.getWorkspace(env, fromId, fetchImpl); const saved = workspace.savedPalettes.find((p) => p.id === parts[2]); if (saved) palette = saved.palette; }
-            const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
+            const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message) || resolveStickerOrigin(chatIdCb, cq.message);
             if (!palette || !source) { await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "برای اعمال تم، دستور را در پاسخ به یک استیکر متحرک اجرا کن.", showAlert: true }, fetchImpl); return c.json({ ok: true, handled: "workspace_apply_missing_source" }); }
             if (isGroupCb) {
               const settings = await groupStore.getSettings(env, chatIdCb, cq.message?.chat?.title, fetchImpl);

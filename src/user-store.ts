@@ -31,7 +31,8 @@ function normalizeWorkspace(raw: unknown, userId: number): UserWorkspace {
     createdAt: Number(value.createdAt) || base.createdAt,
     updatedAt: Number(value.updatedAt) || base.updatedAt,
     stats: { generated: Math.max(0, Number(stats.generated) || 0), assistant: Math.max(0, Number(stats.assistant) || 0), applied: Math.max(0, Number(stats.applied) || 0), saved: Math.max(0, Number(stats.saved) || 0) },
-    savedPalettes: (Array.isArray(value.savedPalettes) ? value.savedPalettes : []).filter((p) => p && typeof p.id === "string" && p.palette).slice(0, 30),\n    personalStickerPack: value.personalStickerPack && typeof value.personalStickerPack.name === "string" ? { name: value.personalStickerPack.name, title: String(value.personalStickerPack.title || "پک شخصی"), count: Math.max(0, Number(value.personalStickerPack.count) || 0) } : undefined,
+    savedPalettes: (Array.isArray(value.savedPalettes) ? value.savedPalettes : []).filter((p) => p && typeof p.id === "string" && p.palette).slice(0, 30),
+    personalStickerPack: value.personalStickerPack && typeof value.personalStickerPack.name === "string" ? { name: value.personalStickerPack.name, title: String(value.personalStickerPack.title || "پک شخصی"), count: Math.max(0, Number(value.personalStickerPack.count) || 0) } : undefined,
     history: (Array.isArray(value.history) ? value.history : []).filter((h) => h && typeof h.label === "string").slice(-40) as UserWorkspace["history"],
   };
 }
@@ -121,7 +122,9 @@ export class UserWorkspaceManager {
   async setPersonalStickerPack(env: AppEnv, userId: number, pack: { name: string; title: string; count: number }, fetchImpl: FetchLike): Promise<{ workspace: UserWorkspace; persisted: boolean }> {
     return this.mutate(env, userId, (current) => ({ ...current, personalStickerPack: { name: pack.name, title: pack.title.slice(0, 64), count: Math.max(0, pack.count) } }), fetchImpl);
   }
-\n  async deletePalette(env: AppEnv, userId: number, paletteId: string, fetchImpl: FetchLike): Promise<{ workspace: UserWorkspace; persisted: boolean; removed: boolean }> {
+
+
+  async deletePalette(env: AppEnv, userId: number, paletteId: string, fetchImpl: FetchLike): Promise<{ workspace: UserWorkspace; persisted: boolean; removed: boolean }> {
     let removed = false;
     const result = await this.mutate(env, userId, (current) => {
       const next = current.savedPalettes.filter((p) => p.id !== paletteId);

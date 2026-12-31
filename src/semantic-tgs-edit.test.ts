@@ -90,4 +90,28 @@ describe("recolorLottieSemanticColors", () => {
     expect(shapes[1].c.k).toEqual([1, 0, 0, 1]);
     expect(result.changedColorValues).toBe(1);
   });
+  it("finds and recolors shapes inside Lottie precomposition assets", () => {
+    const source = {
+      layers: [{ ty: 0, refId: "comp_1" }],
+      assets: [{
+        id: "comp_1",
+        layers: [{
+          nm: "Hair precomp",
+          shapes: [{ ty: "fl", nm: "HairFill", c: { a: 0, k: [1, 0, 0, 1] } }],
+        }],
+      }],
+    };
+    const occurrence = collectLottieColorOccurrences(source).find((item) => item.shapeName === "HairFill");
+    expect(occurrence?.path).toContain("/assets/0/layers/0/");
+
+    const result = recolorLottieSemanticColors(source, [{
+      from: "#FF0000",
+      to: "#0000FF",
+      targetPaths: [occurrence!.path],
+    }]);
+    const nestedShape = (result.lottie.assets as Array<any>)[0].layers[0].shapes[0];
+    expect(nestedShape.c.k.slice(0, 3)).toEqual([0, 0, 1]);
+    expect(result.changedColorValues).toBe(1);
+  });
+
 });

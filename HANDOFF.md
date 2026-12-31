@@ -38,29 +38,47 @@
 - Scope: full-image cache fingerprint with MIME type plus regression tests for middle-only content differences, deterministic inputs, and MIME type.
 - Production and Telegram behavior have not been independently retested after merge.
 
-## PR #10 — Validate vision image inputs and bound response reads
+### PR #10 — Validate vision image inputs and bound response reads
 - URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/10
 - State: MERGED via squash on 2026-12-31.
 - PR head before merge: `3a68f6c312607c553255623dd0dae7681fe7ceec`.
 - Squash merge commit: `9bdbcc21506a4373b46ed0a395bdc72ec1afed76`.
 - CI run #129 on the final PR head: SUCCESS. Both `npm run typecheck` and `npm test` passed; all job steps completed.
-- Earlier CI run #127 exposed an implicit-any test fixture; this was fixed with an explicit parameter-derived type.
 - GitHub Vercel commit status on the final PR head: SUCCESS (Preview).
-- GitHub Vercel status on the merge commit: PENDING at last inspection. The connected Vercel API returned 403 `invalidToken`, so deployment details/logs could not be retrieved. Production deployment is NOT yet verified.
+- GitHub Vercel commit status on the merge commit: SUCCESS (target: https://vercel.com/celestial-daa8/tgs-color-studio-bot/FiYQxXTfea3b9YfbqvwkkSECH6gJ).
+- The Vercel status is a GitHub-reported deployment check; it does not by itself establish that the production domain is serving this exact deployment. Direct Vercel API access returned 403 `invalidToken`, so production deployment details/logs remain unverified.
 - Scope: accept PNG/JPEG/WebP/GIF only; validate canonical base64 and cap encoded input at 1,400,000 characters; filter invalid inputs before cache/provider work.
 - Timeout: keep the abort timer active through response-body consumption for both Gemini and OpenRouter. Regression tests cover delayed headers and a stalled response body.
 - Telegram group/private-chat runtime behavior has not been independently retested after merge.
 
+### PR #11 — Mocked vision provider order, fallback, and failure classification
+- URL: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/11
+- State: OPEN; not merged.
+- Branch: `test/vision-provider-fallback`.
+- Head commit: `ecb60ad2452e3f3c5bbf6f2db70576d6e8334dcb`.
+- Commit message: `test: cover vision provider order and fallback`.
+- Scope: five mocked integration tests in `src/vision-anatomy.test.ts`:
+  1. OpenRouter-first selection when explicitly configured.
+  2. Gemini-to-OpenRouter fallback.
+  3. OpenRouter-to-Gemini fallback.
+  4. Gemini quota exhaustion classification.
+  5. Malformed provider JSON classification.
+- No production source behavior was changed in this PR.
+- GitHub Actions run #132 (run ID `52936826520`) was IN PROGRESS at last inspection. Dependency installation succeeded; TypeScript typecheck was running; test step had not started yet.
+- Vercel Preview Comments check reported SUCCESS, but the combined Vercel commit status was still PENDING. Do not treat the Preview Comments check as deployment success.
+- Do not merge PR #11 without explicit user authorization after reviewing CI.
+
 ## Current audit findings
 - Telegram preview thumbnails are capped at 1 MiB and encoded with `bytesToBase64`; supported detected formats are PNG, JPEG, WebP, and GIF.
 - Provider order defaults to Gemini then OpenRouter; `AI_PROVIDER_ORDER=openrouter,gemini` makes OpenRouter primary. With both providers enabled, 12 seconds are reserved for the secondary provider within the 30-second overall budget. Gemini cycles configured keys/models; OpenRouter cycles configured/default models and applies per-key/model cooldown on HTTP 429.
-- Invalid or whitespace-only `AI_PROVIDER_ORDER` can disable both providers; explicit tests for provider ordering and fallback classification remain a follow-up.
+- Invalid or whitespace-only `AI_PROVIDER_ORDER` can disable both providers; this remains a separate behavior decision and needs explicit tests or a validation fix after PR #11.
 
 ## Next actions (in order)
-1. Verify the Vercel status for the production deployment from the merge commit and record the final result.
-2. Add mocked tests for Gemini/OpenRouter provider ordering, secondary-provider fallback, and failure classification.
-3. Independently smoke-test the relevant Telegram private-chat and group flows; do not claim these tests until performed.
-4. Continue with the next scoped vision-anatomy reliability issue after the above checks.
+1. Recheck GitHub Actions run #132 for PR #11; confirm typecheck and tests actually completed and inspect any failure annotations/logs.
+2. If CI fails, fix the tests and rerun CI; do not merge while failing or pending.
+3. If CI passes, report the result and wait for explicit user authorization before merging PR #11.
+4. After PR #11 is resolved, independently smoke-test relevant Telegram private-chat and group flows; do not claim these tests until performed.
+5. Then address invalid/whitespace-only `AI_PROVIDER_ORDER` handling with a deliberate validation rule and regression tests.
 
 ## Important known code areas
 - `src/semantic-vision.ts`: semantic model selection, confidence validation, candidate allowlist.
@@ -75,4 +93,4 @@
 ## Chat-to-chat continuation prompt
 Copy the following into a new ChatGPT conversation:
 
-> Continue the TGS Color Studio Bot project from the GitHub repository https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read the repository's HANDOFF.md on main and inspect the live GitHub state; do not rely only on this prompt or old chat summaries. Follow the handoff's working rules and next actions in order. PR #10 is already squash-merged; first verify its production Vercel deployment and continue with the next actions listed in HANDOFF.md. Do not repeat completed work, do not claim deployment or Telegram testing without verification, and update HANDOFF.md with the exact result and next task before finishing. Work directly in GitHub using the connected tools where available.
+> Continue the TGS Color Studio Bot project from https://github.com/undeadtalaei/TGS-Color-Studio-Bot. First read HANDOFF.md on main and inspect the live GitHub state. PR #10 is merged. PR #11 is open on branch test/vision-provider-fallback with mocked provider order/fallback/classification tests; its GitHub Actions run #132 was in progress at the last inspection. First recheck that run and inspect failures if any. Do not merge PR #11 without explicit user authorization. Preserve the working rules, do not claim deployment or Telegram testing without verification, and update HANDOFF.md with exact current state before finishing.

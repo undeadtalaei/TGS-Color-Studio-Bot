@@ -2187,7 +2187,7 @@ export function createApp(options: CreateAppOptions = {}) {
             }
           }
           const [kind, key, presetId] = data.split(":");
-          const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message);
+          const source = resolveStickerOrigin(chatIdCb, cq.message?.reply_to_message) || resolveStickerOrigin(chatIdCb, cq.message);
           const origin = stickerOriginsByKey.get(key) || source?.origin;
           if (!origin) {
             await safeAnswerCallback(cq.id, { text: "استیکر اصلی پیدا نشد؛ دوباره بفرستش.", showAlert: true });
@@ -4044,8 +4044,8 @@ export function createApp(options: CreateAppOptions = {}) {
           [
             `🎨 <b>فایل متحرک دریافت شد:</b> <code>${escapeHtml(singleFileName)}</code>`,
             "",
-            "می‌تونی همین‌جا با <b>یک لمس فوری</b> رنگش کنی یا روی بوم استودیو بازش کنی:",
-          ].join("\n"),
+            "چی کارش کنم؟",
+          ].join("\n") + sourceLink(singleFileId),
           buildStickerActionKeyboard({
             primaryLabel: "🎨 باز کردن این استیکر در استودیو",
             primaryUrl: fileUrl,
@@ -4157,9 +4157,9 @@ export function createApp(options: CreateAppOptions = {}) {
               : []),
           "",
           hasDirectTgsMessage
-            ? "همین استیکر را با یک لمس رنگ کن یا کل پک را در استودیو بساز:"
-            : "دکمه پایین را بزن تا کل پک مستقیم در استودیو باز شود:",
-        ].join("\n"),
+            ? "چی کارش کنم؟"
+            : "برای رنگ کردن، پک را در استودیو باز کن:",
+        ].join("\n") + (hasDirectTgsMessage && msg.sticker ? sourceLink(msg.sticker.file_id, msg.sticker.set_name) : ""),
         buildStickerActionKeyboard({
           primaryLabel: `🎨 رنگ‌آمیزی کل پک (${animatedCount})`,
           primaryUrl: packUrl,

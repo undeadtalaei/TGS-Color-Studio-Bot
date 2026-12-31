@@ -553,8 +553,11 @@ export function buildAiKnownPackPickerScreen(params: {
 
   rows.push([
     btnSuccess("🎲 تصادفی هماهنگ", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
-    ...(params.isGroup ? [] : [btnDanger("🗑 حذف تحلیل", { callback_data: `ai:clr:${params.originKey}`.slice(0, 64) })]),
     btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
+  ]);
+  rows.push([
+    btnGlass("🎇 افکت‌ها", { callback_data: `fx:${params.originKey}`.slice(0, 64) }),
+    btnGlass("📦 کل پک", { callback_data: `pk:${params.originKey}:menu`.slice(0, 64) }),
   ]);
   if (params.isGroup) {
     rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
@@ -619,47 +622,31 @@ export function buildStickerActionKeyboard(params: {
   adminLearnSetName?: string;
   showAiLearnKey?: string;
 }): TelegramInlineKeyboardMarkup {
-  const rows: TelegramInlineKeyboardButton[][] = [
-    [btnPrimary(params.primaryLabel, { web_app: { url: params.primaryUrl } })],
-  ];
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  const key = params.originKey;
+  const cb = (value: string) => ({ callback_data: value.slice(0, 64) });
 
+  // The same four actions for every sticker, most used first.
   if (params.hasInstantRecolor) {
-    const customBtns = params.packQuickButtons || [];
-    const randCb = params.originKey ? `rc:orig:${params.originKey}:random` : "rc:random";
-    if (customBtns.length > 0) {
-      const top = customBtns.slice(0, 5).map((b) => btnGlass(b.label, { callback_data: b.callbackData }));
-      top.push(btnSuccess("🎲 تصادفی", { callback_data: randCb }));
-      for (let i = 0; i < top.length; i += 3) {
-        rows.push(top.slice(i, i + 3));
-      }
-      if (params.originKey) {
-        rows.push([
-          btnGlass("🎨 نمایش همه ۱۲ تم اختصاصی", { callback_data: `ai:menu:${params.originKey}`.slice(0, 64) }),
-        ]);
-      }
+    const random = btnSuccess("🎲 رنگ تصادفی", cb(key ? `rc:orig:${key}:random` : "rc:random"));
+    if (key) {
+      rows.push([random, btnSuccess("🎨 تم‌ها", cb(`ai:menu:${key}`))]);
+      rows.push([btnGlass("🎇 افکت‌ها", cb(`fx:${key}`)), btnGlass("📦 رنگ کل پک", cb(`pk:${key}:menu`))]);
     } else {
-      if (params.showAiLearnKey) {
-        rows.push([
-          btnSuccess("🧠 تحلیل با AI و ساخت ۱۲ تم", {
-            callback_data: `ai:learn:${params.showAiLearnKey}`.slice(0, 64),
-          }),
-        ]);
-      }
-      rows.push([btnSuccess("🎲 رنگ‌آمیزی تصادفی طبیعی", { callback_data: randCb })]);
+      rows.push([random]);
     }
   }
+  // A pack with its own themes also offers its three best right away.
+  const own = (params.packQuickButtons || []).slice(0, 3);
+  if (params.hasInstantRecolor && own.length) {
+    rows.push(own.map((b) => btnGlass(b.label, { callback_data: b.callbackData })));
+  }
+  rows.push([btnPrimary(params.primaryLabel, { web_app: { url: params.primaryUrl } })]);
 
   if (params.adminLearnSetName && !params.showAiLearnKey) {
-    rows.push([
-      btnSuccess("🧠 تحلیل و تنظیم آناتومی (ادمین)", {
-        callback_data: `lrn:go:${params.adminLearnSetName}`.slice(0, 64),
-      }),
-    ]);
+    rows.push([btnGlass("🧠 تنظیم آناتومی (ادمین)", cb(`lrn:go:${params.adminLearnSetName}`))]);
   }
-  rows.push([
-    btnGlass("🗂️ گالری تم‌ها", { callback_data: "nav:ducks:all:0" }),
-    btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" }),
-  ]);
+  rows.push([btnGlass("🏠 منوی اصلی", { callback_data: "nav:home" })]);
 
   return { inline_keyboard: rows };
 }

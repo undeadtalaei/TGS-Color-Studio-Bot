@@ -42,54 +42,66 @@ export async function selectSemanticLottiePaths(params: {
   ].join("\n");
 
   const fetchImpl = params.fetchImpl || fetch;
-  const model = (params.env.GEMINI_VISION_MODEL || "gemini-2.0-flash").trim();
+  // Try an explicitly configured model first, then maintained stable vision-capable models.
+  // The old gemini-2.0-flash default is retired and can return HTTP 404.
+  const models = Array.from(new Set([
+    params.env.GEMINI_VISION_MODEL?.trim(),
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+  ].filter((value): value is string => Boolean(value))));
   let lastReason = "تحلیل تصویری ناموفق بود.";
-  for (const key of keys.slice(0, 2)) {
-    try {
-      const response = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{
-              role: "user",
-              parts: [
-                { inline_data: { mime_type: params.image.mimeType || "image/webp", data: params.image.base64 } },
-                { text: prompt },
-              ],
-            }],
-            generationConfig: { temperature: 0.05, responseMimeType: "application/json" },
-          }),
-          signal: AbortSignal.timeout(14000),
+  for (const model of models) {
+    for (const key of keys.slice(0, 2)) {
+      try {
+        const response = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{
+                role: "user",
+                parts: [
+                  { inline_data: { mime_type: params.image.mimeType || "image/webp", data: params.image.base64 } },
+                  { text: prompt },
+                ],
+              }],
+              generationConfig: { temperature: 0.05, responseMimeType: "application/json" },
+            }),
+            signal: AbortSignal.timeout(14000),
+          }
+        );
+        if (response.status === 429) { lastReason = "سهمیه سرویس تشخیص تصویر فعلاً تکمیل است."; continue; }
+        if (response.status === 404) {
+          lastReason = `مدل تشخیص تصویر ${model} در دسترس نیست؛ مدل جایگزین امتحان می‌شود.`;
+          break;
         }
-      );
-      if (response.status === 429) { lastReason = "سهمیه سرویس تشخیص تصویر فعلاً تکمیل است."; continue; }
-      if (!response.ok) { lastReason = `سرویس تشخیص تصویر پاسخ HTTP ${response.status} داد.`; continue; }
-      const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-      const raw = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-      const parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/\s*```$/, "")) as Partial<SemanticSelection>;
-      const confidence = Number(parsed.confidence || 0);
-      const allowed = new Set(candidates.map((candidate) => candidate.path));
-      const targetPaths = Array.isArray(parsed.targetPaths)
-        ? Array.from(new Set(parsed.targetPaths.filter((path): path is string => typeof path === "string" && allowed.has(path))))
-        : [];
-      if (confidence < 0.82 || !targetPaths.length) {
-        return { ok: false, reason: typeof parsed.explanationFa === "string" && parsed.explanationFa.trim()
-          ? parsed.explanationFa.trim().slice(0, 180)
-          : "بخش موردنظر با اطمینان کافی از بقیه اجزای استیکر قابل تفکیک نبود." };
+        if (!response.ok) { lastReason = `سرویس تشخیص تصویر پاسخ HTTP ${response.status} داد.`; continue; }
+        const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        const raw = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+        const parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/\s*```$/, "")) as Partial<SemanticSelection>;
+        const confidence = Number(parsed.confidence || 0);
+        const allowed = new Set(candidates.map((candidate) => candidate.path));
+        const targetPaths = Array.isArray(parsed.targetPaths)
+          ? Array.from(new Set(parsed.targetPaths.filter((path): path is string => typeof path === "string" && allowed.has(path))))
+          : [];
+        if (confidence < 0.82 || !targetPaths.length) {
+          return { ok: false, reason: typeof parsed.explanationFa === "string" && parsed.explanationFa.trim()
+            ? parsed.explanationFa.trim().slice(0, 180)
+            : "بخش موردنظر با اطمینان کافی از بقیه اجزای استیکر قابل تفکیک نبود." };
+        }
+        return {
+          ok: true,
+          model,
+          selection: {
+            targetPaths,
+            confidence,
+            explanationFa: typeof parsed.explanationFa === "string" ? parsed.explanationFa.slice(0, 180) : undefined,
+          },
+        };
+      } catch {
+        lastReason = "پاسخ معتبر از سرویس تشخیص تصویر دریافت نشد.";
       }
-      return {
-        ok: true,
-        model,
-        selection: {
-          targetPaths,
-          confidence,
-          explanationFa: typeof parsed.explanationFa === "string" ? parsed.explanationFa.slice(0, 180) : undefined,
-        },
-      };
-    } catch {
-      lastReason = "پاسخ معتبر از سرویس تشخیص تصویر دریافت نشد.";
     }
   }
   return { ok: false, reason: lastReason };

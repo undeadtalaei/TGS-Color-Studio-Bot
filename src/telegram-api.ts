@@ -320,9 +320,11 @@ export async function setMyCommands(
 }
 
 export interface UploadStickerItem {
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
+  fileId?: string;
   fileName: string;
   emoji: string;
+  format?: "static" | "animated" | "video";
 }
 
 export async function createNewStickerSet(
@@ -344,13 +346,15 @@ export async function createNewStickerSet(
 
   const stickersMeta = params.items.map((item, idx) => {
     const field = `f${idx}`;
-    const blob = new Blob([item.bytes as BlobPart], { type: "application/x-tgsticker" });
-    fd.append(field, blob, item.fileName || `sticker_${idx + 1}.tgs`);
-    return {
-      sticker: `attach://${field}`,
-      format: "animated",
-      emoji_list: [sanitizeEmoji(item.emoji)],
-    };
+    let stickerRef = item.fileId || "";
+    if (!stickerRef && item.bytes) {
+      const mime = item.format === "video" ? "video/webm" : item.format === "static" ? "image/webp" : "application/x-tgsticker";
+      const blob = new Blob([item.bytes as BlobPart], { type: mime });
+      fd.append(field, blob, item.fileName || `sticker_${idx + 1}.${item.format === "video" ? "webm" : item.format === "static" ? "webp" : "tgs"}`);
+      stickerRef = `attach://${field}`;
+    }
+    if (!stickerRef) throw new Error("Sticker upload requires fileId or bytes");
+    return { sticker: stickerRef, format: item.format || "animated", emoji_list: [sanitizeEmoji(item.emoji)] };
   });
 
   fd.append("stickers", JSON.stringify(stickersMeta));
@@ -374,16 +378,15 @@ export async function addStickerToSet(
   fd.append("user_id", String(params.userId));
   fd.append("name", params.name);
 
-  const blob = new Blob([params.item.bytes as BlobPart], { type: "application/x-tgsticker" });
-  fd.append("sticker_file", blob, params.item.fileName || "sticker.tgs");
-  fd.append(
-    "sticker",
-    JSON.stringify({
-      sticker: "attach://sticker_file",
-      format: "animated",
-      emoji_list: [sanitizeEmoji(params.item.emoji)],
-    })
-  );
+  let stickerRef = params.item.fileId || "";
+  if (!stickerRef && params.item.bytes) {
+    const mime = params.item.format === "video" ? "video/webm" : params.item.format === "static" ? "image/webp" : "application/x-tgsticker";
+    const blob = new Blob([params.item.bytes as BlobPart], { type: mime });
+    fd.append("sticker_file", blob, params.item.fileName || (params.item.format === "video" ? "sticker.webm" : params.item.format === "static" ? "sticker.webp" : "sticker.tgs"));
+    stickerRef = "attach://sticker_file";
+  }
+  if (!stickerRef) throw new Error("Sticker upload requires fileId or bytes");
+  fd.append("sticker", JSON.stringify({ sticker: stickerRef, format: params.item.format || "animated", emoji_list: [sanitizeEmoji(params.item.emoji)] }));
 
   // Fast-fail FloodWait (>4s) so /api/publish returns partial progress + retry_after immediately instead of timing out.
   return callTelegramApi<boolean>(botToken, "addStickerToSet", fd, fetchImpl, 1, {

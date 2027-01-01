@@ -121,9 +121,9 @@ export class PublishJobManager {
       this.cacheLoadedAt = now;
       this.lastSha = data.sha || null;
       return { store, sha: this.lastSha };
-    } catch {
-      const fallback = this.cache || emptyStore();
-      return { store: fallback, sha: this.lastSha };
+    } catch (error) {
+      if (this.cache) return { store: this.cache, sha: this.lastSha };
+      throw new Error("Publish job store unavailable; refusing to report an empty queue", { cause: error });
     }
   }
 
@@ -197,6 +197,54 @@ export class PublishJobManager {
     return { job: nextJob, persisted: false };
   }
 
+  /** Atomically checks the idempotency key and inserts a job in the same GitHub SHA-guarded write. */
+  async enqueueJob(
+    env: AppEnv,
+    job: PublishJob,
+    fetchImpl: FetchLike = fetch,
+    attempt = 0
+  ): Promise<{ job: PublishJob; persisted: boolean; deduplicated: boolean }> {
+    if (!env.GITHUB_TOKEN) return { job, persisted: false, deduplicated: false };
+
+    const { store, sha } = await this.readStore(env, fetchImpl, true);
+    const existingById = store.jobs[job.id];
+    if (existingById) return { job: existingById, persisted: true, deduplicated: true };
+
+    if (job.idempotencyKey) {
+      const existing = Object.values(store.jobs).find(
+        (candidate) =>
+          candidate.userId === job.userId &&
+          candidate.idempotencyKey === job.idempotencyKey &&
+          candidate.status !== "cancelled" &&
+          candidate.status !== "failed"
+      );
+      if (existing) return { job: existing, persisted: true, deduplicated: true };
+    }
+
+    const nextStore: PublishJobStore = {
+      version: 1,
+      updatedAt: Date.now(),
+      jobs: { ...store.jobs, [job.id]: { ...job, updatedAt: Date.now() } },
+    };
+    try {
+      const status = await this.writeStore(
+        env,
+        fetchImpl,
+        nextStore,
+        sha,
+        `feat(queue): enqueue publish job ${job.id} (${job.items.length} items)`
+      );
+      if (status === true) return { job, persisted: true, deduplicated: false };
+      if ((status === 409 || status === 422) && attempt < 3) {
+        return this.enqueueJob(env, job, fetchImpl, attempt + 1);
+      }
+      throw new Error(`Publish job store write failed (HTTP ${status})`);
+    } catch (error) {
+      if (attempt < 3) return this.enqueueJob(env, job, fetchImpl, attempt + 1);
+      throw new Error("Publish job could not be persisted", { cause: error });
+    }
+  }
+
   async findByIdempotency(
     env: AppEnv,
     userId: number,
@@ -235,7 +283,11 @@ export class PublishJobManager {
   ): Promise<PublishJob[]> {
     const now = Date.now();
     const { store, sha } = await this.readStore(env, fetchImpl, true);
-    const activeUsers = new Set<number>();
+    const activeUsers = new Set<number>(
+      Object.values(store.jobs)
+        .filter((job) => job.status === "running" && (job.leaseUntil || 0) > now)
+        .map((job) => job.userId)
+    );
     const claimed: PublishJob[] = [];
 
     const candidates = Object.values(store.jobs)

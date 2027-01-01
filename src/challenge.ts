@@ -13,6 +13,7 @@ import type { AppEnv, TelegramMessage } from "./types.js";
 
 export type Entry = { userId: number; name: string; themeId: string };
 export type Round = {
+  id: string;
   chatId: number;
   threadId?: number;
   title: string;
@@ -22,6 +23,7 @@ export type Round = {
   phase: "open" | "voting";
   endsAt: number;
   cardId?: number;
+  voteMessageId?: number;
   entries: Entry[];
   messages: number[]; // revealed stickers, in entry order
   votes: Record<string, number>; // voter id -> entry index
@@ -55,6 +57,12 @@ export async function updateRounds<T>(env: AppEnv, fetchImpl: FetchLike, change:
       } else if (res.status !== 404) throw new Error("challenge store unavailable");
     }
     const before = JSON.stringify(rounds);
+    // Migrate active rounds created before round-scoped callback IDs were introduced.
+    for (const [chatKey, round] of Object.entries(rounds)) {
+      if (round && !round.id) {
+        round.id = `legacy_${Math.abs(Number(chatKey)).toString(36)}_${Number(round.endsAt || 0).toString(36)}`;
+      }
+    }
     const result = change(rounds);
     if (env.GITHUB_TOKEN && JSON.stringify(rounds) !== before) {
       const content = btoa(await sealJson(rounds, env.BOT_TOKEN));
@@ -88,8 +96,8 @@ function card(round: Round, botName: string) {
     "همه روی یک استیکر رقابت می‌کنن. اثرت مخفی می‌مونه تا رونمایی 🤫",
     `🥇 ۱۰۰ امتیاز + تم حماسی • 🥈 ۵۰ • 🥉 ۲۵ (حداقل ${MIN_FOR_PRIZE} نفر)`,
   ].join("\n");
-  const join = `https://t.me/${botName.replace(/^@/, "")}?start=ch_${Math.abs(round.chatId)}`;
-  return { text, replyMarkup: { inline_keyboard: [[{ text: "🎨 شرکت می‌کنم", url: join }], [button("🏁 پایان و رونمایی", "cg:end")]] } };
+  const join = `https://t.me/${botName.replace(/^@/, "")}?start=ch_${Math.abs(round.chatId)}_${round.id}`;
+  return { text, replyMarkup: { inline_keyboard: [[{ text: "🎨 شرکت می‌کنم", url: join }], [button("🏁 پایان و رونمایی", `cg:${round.id}:end`)]] } };
 }
 
 async function render(deps: Deps, source: Source, themeIds: string[]): Promise<Uint8Array[]> {
@@ -109,11 +117,11 @@ async function render(deps: Deps, source: Source, themeIds: string[]): Promise<U
 }
 
 /** Closes entries, shows every work without names and opens voting. */
-async function reveal(deps: Deps, chatId: number): Promise<void> {
+async function reveal(deps: Deps, chatId: number, roundId: string): Promise<void> {
   // Flipping the phase first makes sure only one caller does the reveal.
   const round = await updateRounds(deps.env, deps.fetchImpl, (rounds) => {
     const found = rounds[String(chatId)];
-    if (!found || found.phase !== "open") return null;
+    if (!found || found.id !== roundId || found.phase !== "open") return null;
     if (!found.entries.length) {
       delete rounds[String(chatId)];
       return { ...found };
@@ -126,8 +134,8 @@ async function reveal(deps: Deps, chatId: number): Promise<void> {
   const { env, fetchImpl } = deps;
   const options = { messageThreadId: round.threadId };
   if (!round.entries.length) return void (await sendMessage(env.BOT_TOKEN, chatId, "🏁 چالش تموم شد ولی کسی شرکت نکرد.", undefined, fetchImpl, options));
-  await sendMessage(env.BOT_TOKEN, chatId, `🎬 <b>رونمایی! موضوع: ${round.topic}</b>`, undefined, fetchImpl, options);
   const stickers = await render(deps, round.source, round.entries.map((e) => e.themeId));
+  await sendMessage(env.BOT_TOKEN, chatId, `🎬 <b>رونمایی! موضوع: ${round.topic}</b>`, undefined, fetchImpl, options);
   const messages: number[] = [];
   for (let i = 0; i < stickers.length; i++) {
     const sent = await sendSticker(
@@ -140,17 +148,23 @@ async function reveal(deps: Deps, chatId: number): Promise<void> {
   await updateRounds(env, fetchImpl, (rounds) => void (rounds[String(chatId)] && (rounds[String(chatId)].messages = messages)));
   const rows = [];
   for (let i = 0; i < stickers.length; i += 5) {
-    rows.push(stickers.slice(i, i + 5).map((_, j) => button(`❤️ ${i + j + 1}`, `cv:${i + j}`)));
+    rows.push(stickers.slice(i, i + 5).map((_, j) => button(`❤️ ${i + j + 1}`, `cv:${round.id}:${i + j}`)));
   }
-  rows.push([button("🏆 اعلام نتیجه", "cg:end")]);
-  await sendMessage(env.BOT_TOKEN, chatId, "🗳 <b>کدوم بهتره؟</b>\nهر نفر یک رأی، تا ۳ دقیقه. اسم‌ها بعدش فاش می‌شن.", { inline_keyboard: rows }, fetchImpl, options);
+  rows.push([button("🏆 اعلام نتیجه", `cg:${round.id}:end`)]);
+  const votePanel = await sendMessage(env.BOT_TOKEN, chatId, "🗳 <b>کدوم بهتره؟</b>\nهر نفر یک رأی، تا ۳ دقیقه. اسم‌ها بعدش فاش می‌شن.", { inline_keyboard: rows }, fetchImpl, options);
+  if (votePanel?.message_id) {
+    await updateRounds(env, fetchImpl, (rounds) => {
+      const current = rounds[String(chatId)];
+      if (current?.id === round.id && current.phase === "voting") current.voteMessageId = votePanel.message_id;
+    });
+  }
 }
 
 /** Announces the podium, pays the prizes and leaves only the winning sticker. */
-async function finish(deps: Deps, chatId: number): Promise<void> {
+async function finish(deps: Deps, chatId: number, roundId: string): Promise<void> {
   const round = await updateRounds(deps.env, deps.fetchImpl, (rounds) => {
     const found = rounds[String(chatId)];
-    if (!found || found.phase !== "voting") return null;
+    if (!found || found.id !== roundId || found.phase !== "voting") return null;
     delete rounds[String(chatId)];
     return structuredClone(found);
   });
@@ -188,7 +202,7 @@ async function finish(deps: Deps, chatId: number): Promise<void> {
   await sendMessage(env.BOT_TOKEN, chatId, [`🏆 <b>نتیجه‌ی چالش «${round.topic}»</b>`, "", ...lines].join("\n") + prize, undefined, fetchImpl, { messageThreadId: round.threadId });
 }
 
-const advance = (deps: Deps, round: Round) => (round.phase === "open" ? reveal(deps, round.chatId) : finish(deps, round.chatId));
+const advance = (deps: Deps, round: Round) => (round.phase === "open" ? reveal(deps, round.chatId, round.id) : finish(deps, round.chatId, round.id));
 
 /** Called by the queue driver: moves rounds forward when their time is up. */
 export async function tickChallenges(deps: Deps & { sleep?: (ms: number) => Promise<void> }): Promise<{ pending: boolean }> {
@@ -196,28 +210,25 @@ export async function tickChallenges(deps: Deps & { sleep?: (ms: number) => Prom
   if (!rounds.length) return { pending: false };
   const due = rounds.filter((r) => r.endsAt <= Date.now());
   for (const round of due) await advance(deps, round);
-  if (!due.length) {
-    const wait = Math.min(20_000, Math.max(0, Math.min(...rounds.map((r) => r.endsAt)) - Date.now()));
-    await (deps.sleep || ((ms) => new Promise<void>((done) => setTimeout(done, ms))))(wait);
-  }
+  // Serverless tick routes must return promptly; the external scheduler handles the next poll.
   return { pending: true };
 }
 
-async function entryList(ctx: ChallengeContext, userId: number, chat: string, page: number) {
+async function entryList(ctx: ChallengeContext, userId: number, chat: string, roundId: string, page: number) {
   const player = await updateGame(ctx.env, ctx.fetchImpl, (d) => d.players[String(userId)], false);
   const themes = ownedThemes(player?.owned);
   const pages = Math.ceil(themes.length / PER_PAGE);
   const current = ((page % pages) + pages) % pages;
   const shown = themes.slice(current * PER_PAGE, (current + 1) * PER_PAGE);
   const rows = [];
-  for (let i = 0; i < shown.length; i += 2) rows.push(shown.slice(i, i + 2).map((t) => button(`${RARITY_ICONS[t.rarity]} ${t.name}`, `ce:${chat}:${t.id}`)));
-  if (pages > 1) rows.push([button("◀️", `cl:${chat}:${current - 1}`), button("▶️", `cl:${chat}:${current + 1}`)]);
+  for (let i = 0; i < shown.length; i += 2) rows.push(shown.slice(i, i + 2).map((t) => button(`${RARITY_ICONS[t.rarity]} ${t.name}`, `ce:${chat}:${roundId}:${t.id}`)));
+  if (pages > 1) rows.push([button("◀️", `cl:${chat}:${roundId}:${current - 1}`), button("▶️", `cl:${chat}:${roundId}:${current + 1}`)]);
   return { inline_keyboard: rows };
 }
 
 export async function handleChallengeMessage(ctx: ChallengeContext, msg: TelegramMessage): Promise<{ ok: true; handled: string } | null> {
   const text = (msg.text || "").trim();
-  const join = /^\/start ch_(\d+)$/.exec(text);
+  const join = /^\/start ch_(\d+)_([a-z0-9_]+)$/i.exec(text);
   const command = /^\/challenge(?:@([A-Za-z0-9_]+))?(?:\s|$)/i.exec(text);
   if (!msg.from || (!join && !command)) return null;
   const { env, fetchImpl } = ctx;
@@ -229,8 +240,8 @@ export async function handleChallengeMessage(ctx: ChallengeContext, msg: Telegra
       if (msg.chat.type !== "private") return null;
       const chat = join[1];
       const round = await updateRounds(env, fetchImpl, (r) => r[`-${chat}`]);
-      if (!round || round.phase !== "open") await say("این چالش تموم شده.");
-      else await say(`🏁 <b>${round.topic}</b>\nیکی از تم‌هات رو انتخاب کن؛ تا رونمایی می‌تونی عوضش کنی 🤫`, await entryList(ctx, msg.from.id, chat, 0));
+      if (!round || round.id !== join[2] || round.phase !== "open") await say("این لینک چالش قدیمی یا تموم‌شده است.");
+      else await say(`🏁 <b>${round.topic}</b>\nیکی از تم‌هات رو انتخاب کن؛ تا رونمایی می‌تونی عوضش کنی 🤫`, await entryList(ctx, msg.from.id, chat, round.id, 0));
       return { ok: true, handled: "challenge_join" };
     }
     if (command![1] && command![1].toLowerCase() !== (await ctx.botUsername()).replace(/^@/, "").toLowerCase()) return null;
@@ -267,7 +278,7 @@ export async function handleChallengeCallback(
   ctx: ChallengeContext,
   cq: { id: string; data?: string; from: User; message?: TelegramMessage }
 ): Promise<{ ok: true; handled: string } | null> {
-  const [kind, a, b] = (cq.data || "").split(":");
+  const [kind, a, b, c] = (cq.data || "").split(":");
   if (!["cg", "cgd", "cv", "ce", "cl", "ch"].includes(kind) || !cq.message) return null;
   const { env, fetchImpl } = ctx;
   const chatId = cq.message.chat.id;
@@ -281,6 +292,7 @@ export async function handleChallengeCallback(
       else {
         const minutes = [10, 30, 60].includes(Number(a)) ? Number(a) : 10;
         const round: Round = {
+          id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
           chatId,
           threadId: cq.message.message_thread_id,
           title: cq.message.chat.title || "",
@@ -307,7 +319,10 @@ export async function handleChallengeCallback(
       }
     } else if (kind === "cg") {
       const round = await updateRounds(env, fetchImpl, (r) => r[String(chatId)]);
-      if (!round) await answer("این چالش تموم شده.", true);
+      const legacyEnd = a === "end" && round?.id.startsWith("legacy_") && cq.message.message_id === round.cardId;
+      const currentControl = round && round.id === a && b === "end" &&
+        (cq.message.message_id === round.cardId || cq.message.message_id === round.voteMessageId);
+      if (!round || (!legacyEnd && !currentControl)) await answer("این دکمه مربوط به چالش فعلی نیست.", true);
       else if (Date.now() < round.endsAt && cq.from.id !== round.starter && !(await ctx.isGroupAdmin(chatId, cq.from.id))) {
         await answer("تا تموم شدن وقت، فقط ادمین می‌تونه.", true);
       } else {
@@ -315,29 +330,51 @@ export async function handleChallengeCallback(
         await advance(ctx, round);
       }
     } else if (kind === "cv") {
-      const index = Number(a);
+      const roundId = a;
+      const index = Number(b);
       const result = await updateRounds(env, fetchImpl, (r) => {
         const round = r[String(chatId)];
-        if (!round || round.phase !== "voting" || !round.entries[index]) return "over";
+        if (!round || round.id !== roundId || round.phase !== "voting" ||
+            cq.message!.message_id !== round.voteMessageId || !Number.isInteger(index) || !round.entries[index]) return "over";
         if (round.entries[index].userId === cq.from.id) return "own";
+        if (Object.prototype.hasOwnProperty.call(round.votes, String(cq.from.id))) return "already";
         round.votes[String(cq.from.id)] = index;
         return "ok";
       });
-      await answer(result === "ok" ? `رأیت ثبت شد: اثر ${index + 1} ❤️` : result === "own" ? "به کار خودت نمی‌تونی رأی بدی 🙂" : "رأی‌گیری تموم شده.", result !== "ok");
+      await answer(result === "ok" ? `رأیت ثبت شد: اثر ${index + 1} ❤️` : result === "own" ? "به کار خودت نمی‌تونی رأی بدی 🙂" : result === "already" ? "رأی قبلیت قبلاً ثبت شده؛ هر نفر فقط یک رأی داره." : "این رأی‌گیری مربوط به دور فعلی نیست یا تموم شده.", result !== "ok");
     } else if (kind === "cl") {
-      await answer();
-      await telegram(ctx, "editMessageReplyMarkup", { chat_id: chatId, message_id: cq.message.message_id, reply_markup: await entryList(ctx, cq.from.id, a, Number(b)) });
+      const chat = a;
+      const roundId = b;
+      const page = Number(c);
+      if (cq.message.chat.type !== "private" || cq.message.chat.id !== cq.from.id) {
+        await answer("این فهرست فقط در گفت‌وگوی خصوصی خودت فعاله.", true);
+      } else {
+        const round = await updateRounds(env, fetchImpl, (r) => r[`-${chat}`]);
+        if (!round || round.id !== roundId || round.phase !== "open") {
+          await answer("این فهرست مربوط به چالش فعلی نیست.", true);
+        } else {
+          await answer();
+          await telegram(ctx, "editMessageReplyMarkup", { chat_id: chatId, message_id: cq.message.message_id, reply_markup: await entryList(ctx, cq.from.id, chat, roundId, page) });
+        }
+      }
     } else {
+      const chat = a;
+      const roundId = b;
+      const themeId = c;
+      if (cq.message.chat.type !== "private" || cq.message.chat.id !== cq.from.id) {
+        await answer("این فهرست فقط در گفت‌وگوی خصوصی خودت فعاله.", true);
+        return done("challenge_private_only");
+      }
       const player = await updateGame(env, fetchImpl, (d) => d.players[String(cq.from.id)], false);
-      const theme = themeById(b);
+      const theme = themeById(themeId);
       if (!theme || !ownedThemes(player?.owned).includes(theme)) {
         await answer("🔒 این تم برات باز نیست.", true);
         return done("challenge_locked");
       }
       const name = [cq.from.first_name, cq.from.last_name].filter(Boolean).join(" ").slice(0, 32) || "ناشناس";
       const round = await updateRounds(env, fetchImpl, (r) => {
-        const found = r[`-${a}`];
-        if (!found || found.phase !== "open" || Date.now() > found.endsAt) return null;
+        const found = r[`-${chat}`];
+        if (!found || found.id !== roundId || found.phase !== "open" || Date.now() > found.endsAt) return null;
         const mine = found.entries.find((e) => e.userId === cq.from.id);
         if (mine) mine.themeId = theme.id;
         else if (found.entries.length >= MAX_ENTRIES) return "full";

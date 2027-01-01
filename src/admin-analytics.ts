@@ -20,6 +20,7 @@ export interface AdminSnapshotInput {
   learnedPacksCount?: number;
   knownPacksCount?: number;
   webhookActive?: boolean;
+  webhookStatusKnown?: boolean;
   cronConfigured?: boolean;
   nowMs?: number;
 }
@@ -75,6 +76,7 @@ export interface AdminAnalyticsReport {
     hasGeminiKey: boolean;
     hasOpenRouterKey: boolean;
     webhookActive: boolean;
+    webhookStatusKnown: boolean;
     cronConfigured: boolean;
     warnings: string[];
   };
@@ -127,13 +129,14 @@ export function buildAdminAnalyticsReport(input: AdminSnapshotInput): AdminAnaly
 
     const lastMs = parseLastActiveMs(p.last);
     if (lastMs > 0) {
-      if (nowMs - lastMs <= dayMs) active24h++;
-      if (nowMs - lastMs <= 7 * dayMs) active7d++;
+      if (lastMs <= nowMs && nowMs - lastMs <= dayMs) active24h++;
+      if (lastMs <= nowMs && nowMs - lastMs <= 7 * dayMs) active7d++;
     }
 
     const chats = Array.isArray(p.chats) ? p.chats : [];
     if (chats.length > 1) multiGroupUsers++;
     for (const chatId of chats) {
+      if (chatId >= 0) continue; // Telegram group/supergroup IDs are negative; positive IDs are private chats.
       const entry = groupMap.get(chatId) || { chatId, membersCount: 0, totalPoints: 0, jobsCount: 0 };
       entry.membersCount += 1;
       entry.totalPoints += pts;
@@ -161,9 +164,11 @@ export function buildAdminAnalyticsReport(input: AdminSnapshotInput): AdminAnaly
     jobsByStatus[job.status] = (jobsByStatus[job.status] || 0) + 1;
     totalFloods += Number(job.floodCount || 0);
 
-    const g = groupMap.get(job.chatId) || { chatId: job.chatId, membersCount: 0, totalPoints: 0, jobsCount: 0 };
-    g.jobsCount += 1;
-    groupMap.set(job.chatId, g);
+    if (job.chatId < 0) {
+      const g = groupMap.get(job.chatId) || { chatId: job.chatId, membersCount: 0, totalPoints: 0, jobsCount: 0 };
+      g.jobsCount += 1;
+      groupMap.set(job.chatId, g);
+    }
 
     if (job.status === "failed" || job.status === "waiting_flood" || job.status === "partial_retry") {
       stuckJobs.push({
@@ -180,18 +185,20 @@ export function buildAdminAnalyticsReport(input: AdminSnapshotInput): AdminAnaly
   const envRec = input.env as unknown as Record<string, unknown>;
   const hasBotToken = Boolean(envRec.BOT_TOKEN);
   const hasGithubToken = Boolean(envRec.GITHUB_TOKEN);
-  const hasCronSecret = Boolean(envRec.PUBLISH_CRON_SECRET);
-  const hasStoreSecret = Boolean(envRec.STORE_ENCRYPTION_KEY || envRec.PRIVATE_STORE_SECRET || envRec.ENCRYPTION_KEY);
+  const hasCronSecret = Boolean(envRec.PUBLISH_CRON_SECRET || envRec.WEBHOOK_SECRET);
+  // private-store.ts derives its AES-GCM key from BOT_TOKEN; there is no separate store secret today.
+  const hasStoreSecret = Boolean(envRec.BOT_TOKEN);
   const hasGeminiKey = Boolean(envRec.GEMINI_API_KEY || envRec.GEMINI_API_KEYS);
   const hasOpenRouterKey = Boolean(envRec.OPENROUTER_API_KEY);
   const webhookActive = Boolean(input.webhookActive);
   const cronConfigured = Boolean(input.cronConfigured);
 
   const warnings: string[] = [];
-  if (!hasCronSecret) warnings.push("PUBLISH_CRON_SECRET تنظیم نشده است (تیک خودکار صف ناامن است).");
+  if (!hasCronSecret) warnings.push("هیچ کلید احراز هویت Cron (PUBLISH_CRON_SECRET یا WEBHOOK_SECRET) تنظیم نشده است.");
   if (!hasGithubToken) warnings.push("GITHUB_TOKEN تنظیم نشده است (ذخیرهٔ دائمی صف/داده محدود است).");
   if (!hasGeminiKey && !hasOpenRouterKey) warnings.push("هیچ کلید AI (Gemini / OpenRouter) تنظیم نشده است.");
-  if (!cronConfigured) warnings.push("وضعیت GitHub Actions Cron تایید نشده است.");
+  if (!cronConfigured) warnings.push("کلید احراز هویت Cron در محیط اجرایی موجود نیست؛ زمان‌بندی GitHub Actions جداگانه باید بررسی شود.");
+  if (!input.webhookStatusKnown) warnings.push("وضعیت Webhook از تلگرام قابل تأیید نبود.");
   if (stuckJobs.length > 0) warnings.push(`${stuckJobs.length} کار در صف نیازمند بررسی/ریتری هستند.`);
 
   return {
@@ -232,6 +239,7 @@ export function buildAdminAnalyticsReport(input: AdminSnapshotInput): AdminAnaly
       hasGeminiKey,
       hasOpenRouterKey,
       webhookActive,
+      webhookStatusKnown: input.webhookStatusKnown ?? false,
       cronConfigured,
       warnings,
     },
@@ -317,9 +325,9 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
     return [
       "🛡️ <b>وضعیت امنیت، محیط و اتصال‌ها</b>",
       `${flag(s.hasBotToken)} BOT_TOKEN | ${flag(s.hasGithubToken)} GITHUB_TOKEN`,
-      `${flag(s.hasCronSecret)} PUBLISH_CRON_SECRET | ${flag(s.hasStoreSecret)} STORE_SECRET`,
+      `${flag(s.hasCronSecret)} کلید احراز Cron | ${flag(s.hasStoreSecret)} رمزنگاری ذخیره‌ساز (با BOT_TOKEN)`,
       `${flag(s.hasGeminiKey)} GEMINI_KEY | ${flag(s.hasOpenRouterKey)} OPENROUTER_KEY`,
-      `${flag(s.webhookActive)} Webhook فعال | ${flag(s.cronConfigured)} Cron تاییدشده`,
+      `${s.webhookStatusKnown ? (s.webhookActive ? "✅ Webhook پیکربندی شده" : "❌ Webhook پیکربندی نشده") : "⚪️ وضعیت Webhook نامشخص"} | ${flag(s.cronConfigured)} کلید Cron موجود`,
       "",
       "<b>هشدارها:</b>",
       warnLines,

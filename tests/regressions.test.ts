@@ -547,8 +547,32 @@ describe("pack publish fast single-shot & anti-stall", () => {
 describe("background publish jobs queue routes", () => {
   it("enforces cron secret on tick, enqueues job on POST, and polls status on GET", async () => {
     const botToken = "123456:QUEUE_TEST_TOKEN";
-    const env = { BOT_TOKEN: botToken, BOT_USERNAME: "QueueTestBot", PUBLISH_CRON_SECRET: "cron-secret-123" } as never;
-    const app = createApp({ legacyTools: true, fetchImpl: (async () => Response.json({ ok: true, result: true })) as unknown as typeof fetch });
+    const env = {
+      BOT_TOKEN: botToken,
+      BOT_USERNAME: "QueueTestBot",
+      GITHUB_TOKEN: "github-test-token",
+      GITHUB_REPO: "undeadtalaei/TGS-Color-Studio",
+      GITHUB_BRANCH: "main",
+      PUBLISH_CRON_SECRET: "cron-secret-123",
+    } as never;
+    let queueContent: string | null = null;
+    let queueSha = "queue-sha-1";
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.github.com") && url.includes("assets/publish-jobs.json")) {
+        if ((init?.method || "GET") === "PUT") {
+          const body = JSON.parse(String(init?.body || "{}")) as { content: string; sha?: string };
+          if (body.sha && body.sha !== queueSha) return new Response("sha conflict", { status: 409 });
+          queueContent = body.content;
+          queueSha = "queue-sha-2";
+          return Response.json({ content: { sha: queueSha } });
+        }
+        if (!queueContent) return new Response("Not Found", { status: 404 });
+        return Response.json({ sha: queueSha, content: queueContent });
+      }
+      return Response.json({ ok: true, result: true });
+    };
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch });
 
     const badTick = await app.request("https://api.local/api/publish-jobs/tick", { method: "POST" }, env);
     expect(badTick.status).toBe(403);

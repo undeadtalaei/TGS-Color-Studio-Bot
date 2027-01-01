@@ -136,6 +136,74 @@ const TME_BASE = "https://t.me";
 const MAX_FILES_PER_CREATE = 50;
 const MAX_FILES_PER_APPEND = 10;
 const PUBLISH_APPEND_BUDGET_MS = 22_000;
+const MAX_PUBLISH_REQUEST_BYTES = 4 * 1024 * 1024;
+const MAX_SINGLE_TGS_REQUEST_BYTES = 96 * 1024;
+const MAX_PUBLISH_JOBS_REQUEST_BYTES = 1024 * 1024;
+const MAX_VISION_REQUEST_BYTES = 1_600_000;
+
+/** Buffers a request only up to a strict cap; rejects oversized bodies even without Content-Length. */
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
+async function readRequestBodyLimited(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (!Number.isSafeInteger(length) || length < 0 || length > maxBytes) return null;
+  }
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+type WebhookStatus = { known: boolean; active: boolean };
+let webhookStatusCache: { at: number; status: WebhookStatus } | null = null;
+
+async function readWebhookStatus(env: AppEnv, fetchImpl: FetchLike): Promise<WebhookStatus> {
+  const now = Date.now();
+  if (webhookStatusCache && now - webhookStatusCache.at < 30_000) return webhookStatusCache.status;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const boundedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      fetchImpl(input, { ...init, signal: controller.signal })) as FetchLike;
+    const info = await getTelegramWebhookInfo(env.BOT_TOKEN, boundedFetch);
+    const status = { known: true, active: Boolean(info.url) };
+    webhookStatusCache = { at: now, status };
+    return status;
+  } catch {
+    const status = { known: false, active: false };
+    webhookStatusCache = { at: now, status };
+    return status;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 type AppVariables = {
   auth: VerifiedInitData;
@@ -1573,19 +1641,21 @@ export function createApp(options: CreateAppOptions = {}) {
           const rawSec = data.slice("adm_stats:".length) as AdminReportSection;
           const validSecs: AdminReportSection[] = ["overview", "users", "groups", "queue", "themes", "security", "export"];
           const section: AdminReportSection = validSecs.includes(rawSec) ? rawSec : "overview";
-          const [gameData, jobs, profRes] = await Promise.all([
+          const [gameData, jobs, profRes, webhookStatus] = await Promise.all([
             updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
             publishJobStore.listJobs(env, fetchImpl).catch(() => []),
             packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+            readWebhookStatus(env, fetchImpl),
           ]);
           const report = buildAdminAnalyticsReport({
             env,
             gameData,
             jobs,
-            learnedPacksCount: profRes.catalog.profiles.length,
+            learnedPacksCount: profRes.catalog.profiles.filter((profile) => profile.visionAnalyzed).length,
             knownPacksCount: profRes.catalog.profiles.length,
-            webhookActive: true,
-            cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+            webhookActive: webhookStatus.active,
+            webhookStatusKnown: webhookStatus.known,
+            cronConfigured: Boolean(env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET),
           });
           const html = formatAdminSectionHtml(report, section);
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
@@ -3930,19 +4000,21 @@ export function createApp(options: CreateAppOptions = {}) {
           await sendMessage(env.BOT_TOKEN, chatId, "⛔️ داشبورد آمار فقط برای ادمین در پی‌وی فعال است.", undefined, fetchImpl);
           return c.json({ ok: true, handled: "admin_stats_denied" });
         }
-        const [gameData, jobs, profRes] = await Promise.all([
+        const [gameData, jobs, profRes, webhookStatus] = await Promise.all([
           updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
           publishJobStore.listJobs(env, fetchImpl).catch(() => []),
           packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+          readWebhookStatus(env, fetchImpl),
         ]);
         const report = buildAdminAnalyticsReport({
           env,
           gameData,
           jobs,
-          learnedPacksCount: profRes.catalog.profiles.length,
+          learnedPacksCount: profRes.catalog.profiles.filter((profile) => profile.visionAnalyzed).length,
           knownPacksCount: profRes.catalog.profiles.length,
-          webhookActive: true,
-          cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+          webhookActive: webhookStatus.active,
+          webhookStatusKnown: webhookStatus.known,
+          cronConfigured: Boolean(env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET),
         });
         const html = formatAdminSectionHtml(report, "overview");
         await sendMessage(env.BOT_TOKEN, chatId, html, buildAdminAnalyticsKeyboard(), fetchImpl);
@@ -4480,7 +4552,9 @@ export function createApp(options: CreateAppOptions = {}) {
 
     let fd: FormData;
     try {
-      fd = await c.req.formData();
+      const body = await readRequestBodyLimited(c.req.raw, MAX_PUBLISH_REQUEST_BYTES);
+      if (!body) return c.json({ ok: false, error: "Upload exceeds the 4 MB request limit" }, 413);
+      fd = await new Response(toArrayBuffer(body), { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
     } catch {
       return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
     }
@@ -4500,14 +4574,26 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const rawFiles = fd.getAll("files");
     const rawEmojis = fd.getAll("emojis").map((v) => String(v || "✨"));
+    const maxAllowed = existingSetName ? MAX_FILES_PER_APPEND : MAX_FILES_PER_CREATE;
+    if (rawFiles.length > maxAllowed) {
+      return c.json({ ok: false, error: `Too many files: max ${maxAllowed} per request` }, 400);
+    }
 
     const items: UploadStickerItem[] = [];
+    let totalFileBytes = 0;
     for (let i = 0; i < rawFiles.length; i++) {
       const entry = rawFiles[i];
       if (typeof entry === "string" || !entry || typeof (entry as Blob).arrayBuffer !== "function") {
         continue;
       }
       const blob = entry as File;
+      if (blob.size > 64 * 1024) {
+        return c.json({ ok: false, error: `File #${i + 1} exceeds Telegram's 64 KB TGS limit` }, 400);
+      }
+      totalFileBytes += blob.size;
+      if (totalFileBytes > MAX_PUBLISH_REQUEST_BYTES) {
+        return c.json({ ok: false, error: "Combined sticker files exceed the upload limit" }, 413);
+      }
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const check = isValidTgsGzip(bytes);
       if (!check.ok) {
@@ -4526,7 +4612,6 @@ export function createApp(options: CreateAppOptions = {}) {
     if (items.length === 0) {
       return c.json({ ok: false, error: "At least one valid .tgs file is required in 'files'" }, 400);
     }
-    const maxAllowed = existingSetName ? MAX_FILES_PER_APPEND : MAX_FILES_PER_CREATE;
     if (items.length > maxAllowed) {
       return c.json(
         { ok: false, error: `Too many files in one chunk (max ${maxAllowed} per request)` },
@@ -4643,7 +4728,9 @@ export function createApp(options: CreateAppOptions = {}) {
 
     let fd: FormData;
     try {
-      fd = await c.req.formData();
+      const body = await readRequestBodyLimited(c.req.raw, MAX_SINGLE_TGS_REQUEST_BYTES);
+      if (!body) return c.json({ ok: false, error: "Upload exceeds the 96 KB request limit" }, 413);
+      fd = await new Response(toArrayBuffer(body), { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
     } catch {
       return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
     }
@@ -4653,6 +4740,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "A valid .tgs file in 'file' is required" }, 400);
     }
     const blob = entry as File;
+    if (blob.size > 64 * 1024) return c.json({ ok: false, error: "File exceeds Telegram's 64 KB TGS limit" }, 400);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const check = isValidTgsGzip(bytes);
     if (!check.ok) {
@@ -4711,7 +4799,9 @@ export function createApp(options: CreateAppOptions = {}) {
       }>;
     };
     try {
-      body = (await c.req.json()) as typeof body;
+      const raw = await readRequestBodyLimited(c.req.raw, MAX_PUBLISH_JOBS_REQUEST_BYTES);
+      if (!raw) return c.json({ ok: false, error: "Publish job request exceeds the 1 MB limit" }, 413);
+      body = JSON.parse(new TextDecoder().decode(raw)) as typeof body;
     } catch {
       return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
     }
@@ -4748,26 +4838,6 @@ export function createApp(options: CreateAppOptions = {}) {
       });
     }
 
-    if (idempotencyKey) {
-      const existing = await publishJobStore.findByIdempotency(env, userId, idempotencyKey, fetchImpl);
-      if (existing) {
-        return c.json(
-          {
-            ok: true,
-            deduplicated: true,
-            jobId: existing.id,
-            status: existing.status,
-            setName: existing.setName,
-            total: existing.total,
-            cursor: existing.cursor,
-            nextRunAt: existing.nextRunAt,
-            pollUrl: `/api/publish-jobs/${existing.id}`,
-          },
-          200
-        );
-      }
-    }
-
     const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
       () => env.BOT_USERNAME || "bot"
     );
@@ -4796,27 +4866,31 @@ export function createApp(options: CreateAppOptions = {}) {
       updatedAt: now,
     };
 
-    const { persisted } = await publishJobStore.mutateJob(
-      env,
-      jobId,
-      () => job,
-      `feat(queue): enqueue publish job ${jobId} (${items.length} items)`,
-      fetchImpl
-    );
+    let enqueue: Awaited<ReturnType<typeof publishJobStore.enqueueJob>>;
+    try {
+      enqueue = await publishJobStore.enqueueJob(env, job, fetchImpl);
+    } catch {
+      return c.json({ ok: false, error: "Publish queue storage is temporarily unavailable; the job was not accepted" }, 503);
+    }
+    if (!enqueue.persisted) {
+      return c.json({ ok: false, error: "Publish queue storage is not configured; the job was not accepted" }, 503);
+    }
+    const savedJob = enqueue.job;
 
     return c.json(
       {
         ok: true,
-        persisted,
-        jobId: job.id,
-        status: job.status,
-        setName: job.setName,
-        total: job.total,
-        cursor: job.cursor,
-        nextRunAt: job.nextRunAt,
-        pollUrl: `/api/publish-jobs/${job.id}`,
+        persisted: true,
+        deduplicated: enqueue.deduplicated,
+        jobId: savedJob.id,
+        status: savedJob.status,
+        setName: savedJob.setName,
+        total: savedJob.total,
+        cursor: savedJob.cursor,
+        nextRunAt: savedJob.nextRunAt,
+        pollUrl: `/api/publish-jobs/${savedJob.id}`,
       },
-      202
+      enqueue.deduplicated ? 200 : 202
     );
   });
 
@@ -5040,7 +5114,9 @@ export function createApp(options: CreateAppOptions = {}) {
       parts?: Array<{ hex: string; fillCount?: number; strokeCount?: number; coverage?: number }>;
     };
     try {
-      body = (await c.req.json()) as typeof body;
+      const raw = await readRequestBodyLimited(c.req.raw, MAX_VISION_REQUEST_BYTES);
+      if (!raw) return c.json({ ok: false, error: "Vision request exceeds the 1.6 MB limit" }, 413);
+      body = JSON.parse(new TextDecoder().decode(raw)) as typeof body;
     } catch {
       return c.json({ ok: false, error: "Invalid JSON body" }, 400);
     }

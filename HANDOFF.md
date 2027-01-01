@@ -210,3 +210,8 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 
 - Audited `POST /api/recolor/tick` and `POST /api/admin/templates` in `src/app.ts`; enforced `verifyCronSecret(c, env)` on `/api/recolor/tick` and `MAX_ADMIN_TEMPLATE_BYTES` (256 KB) body cap on `/api/admin/templates`.
 - Reviewed `package.json` dependencies for the bot repository; confirmed `TGS-Color-Studio` has no root `package.json` (static/data Mini App repo). No unauthorized merges or production deploys performed.
+
+## Audit update — 2027-01-02 (regression tests for worker persistence fencing)
+
+- Added `tests/publish-worker-fencing.test.ts` verifying that `runPublishQueueWorker` does not mark jobs completed when `mutateJob` returns `persisted: false`.
+- Verified CI Run #186 (`success` on `ea102c971c`) and Studio QA Run #331 (`success` on `39058ae193`). No unauthorized merges or production deploys performed.

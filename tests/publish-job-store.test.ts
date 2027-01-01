@@ -48,17 +48,20 @@ function createRemoteStore() {
   let sha = "sha-1";
   let revision = 1;
   let store: Store = { version: 1, updatedAt: Date.now(), jobs: {} };
+  let writeQueue: Promise<unknown> = Promise.resolve();
 
   const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { sha?: string; content: string };
-      if (body.sha !== sha) return new Response("sha conflict", { status: 409 });
-      // Reserve the new revision synchronously before awaiting decryption so concurrent
-      // requests cannot both succeed against the same previous SHA.
-      sha = `sha-${++revision}`;
-      const sealed = JSON.parse(fromBase64Utf8(body.content));
-      store = await openJson(sealed, env.BOT_TOKEN) as Store;
-      return Response.json({ content: { sha } });
+      const operation = writeQueue.then(async () => {
+        if (body.sha !== sha) return new Response("sha conflict", { status: 409 });
+        const sealed = JSON.parse(fromBase64Utf8(body.content));
+        store = await openJson(sealed, env.BOT_TOKEN) as Store;
+        sha = `sha-${++revision}`;
+        return Response.json({ content: { sha } });
+      });
+      writeQueue = operation.then(() => undefined, () => undefined);
+      return operation;
     }
     return Response.json({
       sha,

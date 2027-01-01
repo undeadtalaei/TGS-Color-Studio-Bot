@@ -2,6 +2,9 @@
 
 
 ## 2027-01-01
+- Admin DM analytics: added `src/admin-analytics.ts` (overview, users, groups, queue health, themes, security/env warnings, JSON export, and inline keyboard) plus unit tests and docs.
+
+## 2027-01-01
 - Group publish readiness: added `src/group-publish-readiness.ts` (group chat detection, admin/AI-only & level-5 HEX gating, compact group queue status messages) and unit tests.
 
 ## 2027-01-01

@@ -140,6 +140,7 @@ const MAX_PUBLISH_REQUEST_BYTES = 4 * 1024 * 1024;
 const MAX_SINGLE_TGS_REQUEST_BYTES = 96 * 1024;
 const MAX_PUBLISH_JOBS_REQUEST_BYTES = 1024 * 1024;
 const MAX_VISION_REQUEST_BYTES = 1_600_000;
+const MAX_ADMIN_TEMPLATE_BYTES = 256 * 1024;
 
 /** Buffers a request only up to a strict cap; rejects oversized bodies even without Content-Length. */
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -4977,7 +4978,9 @@ export function createApp(options: CreateAppOptions = {}) {
   // Vercel Schedules sends GET by default for this configured route.
   app.post("/api/recolor/tick", async (c) => {
     const env = getEnv(c);
-    // Open on purpose: a tick only advances jobs that users already queued, and leases stop overlap.
+    if (!verifyCronSecret(c, env)) {
+      return c.json({ ok: false, error: "Forbidden: invalid cron secret" }, 403);
+    }
     if (!env.BOT_TOKEN) return c.json({ ok: false }, 503);
     const deps = {
       env,
@@ -5013,7 +5016,9 @@ export function createApp(options: CreateAppOptions = {}) {
 
     let body: Partial<GlobalTemplate>;
     try {
-      body = (await c.req.json()) as Partial<GlobalTemplate>;
+      const raw = await readRequestBodyLimited(c.req.raw, MAX_ADMIN_TEMPLATE_BYTES);
+      if (!raw) return c.json({ ok: false, error: "Template request exceeds the 256 KB limit" }, 413);
+      body = JSON.parse(new TextDecoder().decode(raw)) as Partial<GlobalTemplate>;
     } catch {
       return c.json({ ok: false, error: "Invalid JSON body" }, 400);
     }

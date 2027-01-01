@@ -205,3 +205,8 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 
 - Commit `151c4b3d207ffea7d936455dd98d38c94544dd64`: enforced lease fencing, `persisted` checks, and `dmNotifiedAt` rollback on failed Telegram delivery in `src/publish-worker.ts` (CI Run #184 passed).
 - Current audit pass: fixed premature round deletion before prize payout, added idempotent `_payouts` guard in `finish()`, and added reveal rollback on render/send failure in `src/challenge.ts`.
+
+## Audit update — 2027-01-02 (API security & dependencies review)
+
+- Audited `POST /api/recolor/tick` and `POST /api/admin/templates` in `src/app.ts`; enforced `verifyCronSecret(c, env)` on `/api/recolor/tick` and `MAX_ADMIN_TEMPLATE_BYTES` (256 KB) body cap on `/api/admin/templates`.
+- Reviewed `package.json` dependencies for the bot repository; confirmed `TGS-Color-Studio` has no root `package.json` (static/data Mini App repo). No unauthorized merges or production deploys performed.

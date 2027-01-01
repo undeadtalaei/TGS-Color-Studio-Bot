@@ -168,3 +168,13 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - CI run #177 (run ID `53198144328`) for commit `19e7b278baf1cf83ee30e589f34f13b230a75f53`: FAILURE; the two existing group `/ai` tests used webhook fixtures without `WEBHOOK_SECRET`. The production fail-closed behavior was retained; the fixtures were corrected in `daf80cc75fbbd664bf0b07e653627c026d0c947a`. CI for that corrected head must be checked before claiming the suite passes.
 - Additional audit items still open: review queue lease fencing/expiry under slow first-batch preparation; make challenge reveal/finish recovery robust against storage or Telegram failures; continue API/webhook payload and auth review; inspect all remaining PR diffs and tests.
 - Do not merge or deploy. Update this file again with the next verified CI result and exact new head SHA.
+
+
+## Security fix verification — 2027-01-02 (superseding prior CI note)
+
+- Corrected audit branch code/test head: `7139985752f7cd707154f2e6f3e211d0a812ac1b`.
+- GitHub Actions run #180 (run ID `53198289514`) for that exact head: **SUCCESS**. TypeScript typecheck passed; 19 test files and 119/119 tests passed; npm audit reported 0 vulnerabilities; Vitest runtime was `5.1.2`.
+- The intermediate failures #177–#179 were caused by existing group-flow tests omitting the newly required Telegram webhook secret header. All seven webhook requests in the two affected fixtures now send `X-Telegram-Bot-Api-Secret-Token`; the fail-closed production behavior remains enabled.
+- CI workflow now also has a blocking `npm audit --audit-level=moderate` gate (the prior diagnostics step alone used `|| true` and could not fail the build). Its result must be verified on the subsequent workflow run.
+- The branch still has no committed `package-lock.json`. A generated lockfile artifact was downloaded and inspected; it records lockfileVersion 3 and Vitest 5.1.2. Deterministic lockfile adoption remains a recommended follow-up.
+- PR #19 remains draft/open/unmerged. No merge or deploy.

@@ -53,9 +53,11 @@ function createRemoteStore() {
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { sha?: string; content: string };
       if (body.sha !== sha) return new Response("sha conflict", { status: 409 });
+      // Reserve the new revision synchronously before awaiting decryption so concurrent
+      // requests cannot both succeed against the same previous SHA.
+      sha = `sha-${++revision}`;
       const sealed = JSON.parse(fromBase64Utf8(body.content));
       store = await openJson(sealed, env.BOT_TOKEN) as Store;
-      sha = `sha-${++revision}`;
       return Response.json({ content: { sha } });
     }
     return Response.json({

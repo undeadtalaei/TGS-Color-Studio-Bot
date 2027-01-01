@@ -738,7 +738,11 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
     }
 
-    if (env.WEBHOOK_SECRET) {
+    if (!env.WEBHOOK_SECRET) {
+      return c.json({ ok: false, error: "WEBHOOK_SECRET is required to accept Telegram webhook updates" }, 503);
+    }
+
+    {
       const providedSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token") || "";
       if (providedSecret !== env.WEBHOOK_SECRET) {
         return c.json({ ok: false, error: "Forbidden: invalid webhook secret" }, 403);

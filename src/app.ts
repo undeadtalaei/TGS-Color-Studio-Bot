@@ -175,6 +175,30 @@ async function readRequestBodyLimited(request: Request, maxBytes: number): Promi
   return body;
 }
 
+type WebhookStatus = { known: boolean; active: boolean };
+let webhookStatusCache: { at: number; status: WebhookStatus } | null = null;
+
+async function readWebhookStatus(env: AppEnv, fetchImpl: FetchLike): Promise<WebhookStatus> {
+  const now = Date.now();
+  if (webhookStatusCache && now - webhookStatusCache.at < 30_000) return webhookStatusCache.status;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const boundedFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      fetchImpl(input, { ...init, signal: controller.signal })) as FetchLike;
+    const info = await getTelegramWebhookInfo(env.BOT_TOKEN, boundedFetch);
+    const status = { known: true, active: Boolean(info.url) };
+    webhookStatusCache = { at: now, status };
+    return status;
+  } catch {
+    const status = { known: false, active: false };
+    webhookStatusCache = { at: now, status };
+    return status;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type AppVariables = {
   auth: VerifiedInitData;
 };
@@ -1611,19 +1635,21 @@ export function createApp(options: CreateAppOptions = {}) {
           const rawSec = data.slice("adm_stats:".length) as AdminReportSection;
           const validSecs: AdminReportSection[] = ["overview", "users", "groups", "queue", "themes", "security", "export"];
           const section: AdminReportSection = validSecs.includes(rawSec) ? rawSec : "overview";
-          const [gameData, jobs, profRes] = await Promise.all([
+          const [gameData, jobs, profRes, webhookStatus] = await Promise.all([
             updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
             publishJobStore.listJobs(env, fetchImpl).catch(() => []),
             packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+            readWebhookStatus(env, fetchImpl),
           ]);
           const report = buildAdminAnalyticsReport({
             env,
             gameData,
             jobs,
-            learnedPacksCount: profRes.catalog.profiles.length,
+            learnedPacksCount: profRes.catalog.profiles.filter((profile) => profile.visionAnalyzed).length,
             knownPacksCount: profRes.catalog.profiles.length,
-            webhookActive: true,
-            cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+            webhookActive: webhookStatus.active,
+            webhookStatusKnown: webhookStatus.known,
+            cronConfigured: Boolean(env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET),
           });
           const html = formatAdminSectionHtml(report, section);
           await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
@@ -3968,19 +3994,21 @@ export function createApp(options: CreateAppOptions = {}) {
           await sendMessage(env.BOT_TOKEN, chatId, "⛔️ داشبورد آمار فقط برای ادمین در پی‌وی فعال است.", undefined, fetchImpl);
           return c.json({ ok: true, handled: "admin_stats_denied" });
         }
-        const [gameData, jobs, profRes] = await Promise.all([
+        const [gameData, jobs, profRes, webhookStatus] = await Promise.all([
           updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
           publishJobStore.listJobs(env, fetchImpl).catch(() => []),
           packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+          readWebhookStatus(env, fetchImpl),
         ]);
         const report = buildAdminAnalyticsReport({
           env,
           gameData,
           jobs,
-          learnedPacksCount: profRes.catalog.profiles.length,
+          learnedPacksCount: profRes.catalog.profiles.filter((profile) => profile.visionAnalyzed).length,
           knownPacksCount: profRes.catalog.profiles.length,
-          webhookActive: true,
-          cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+          webhookActive: webhookStatus.active,
+          webhookStatusKnown: webhookStatus.known,
+          cronConfigured: Boolean(env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET),
         });
         const html = formatAdminSectionHtml(report, "overview");
         await sendMessage(env.BOT_TOKEN, chatId, html, buildAdminAnalyticsKeyboard(), fetchImpl);

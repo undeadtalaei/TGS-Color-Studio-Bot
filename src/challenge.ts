@@ -134,48 +134,67 @@ async function reveal(deps: Deps, chatId: number, roundId: string): Promise<void
   const { env, fetchImpl } = deps;
   const options = { messageThreadId: round.threadId };
   if (!round.entries.length) return void (await sendMessage(env.BOT_TOKEN, chatId, "🏁 چالش تموم شد ولی کسی شرکت نکرد.", undefined, fetchImpl, options));
-  const stickers = await render(deps, round.source, round.entries.map((e) => e.themeId));
-  await sendMessage(env.BOT_TOKEN, chatId, `🎬 <b>رونمایی! موضوع: ${round.topic}</b>`, undefined, fetchImpl, options);
+  let stickers: Uint8Array[];
   const messages: number[] = [];
-  for (let i = 0; i < stickers.length; i++) {
-    const sent = await sendSticker(
-      env.BOT_TOKEN,
-      { chatId, bytes: stickers[i], emoji: "✨", messageThreadId: round.threadId, replyMarkup: { inline_keyboard: [[button(`اثر شماره ${i + 1}`, "nav:noop")]] } },
-      fetchImpl
-    );
-    messages.push(sent?.message_id || 0);
-  }
-  await updateRounds(env, fetchImpl, (rounds) => void (rounds[String(chatId)] && (rounds[String(chatId)].messages = messages)));
-  const rows = [];
-  for (let i = 0; i < stickers.length; i += 5) {
-    rows.push(stickers.slice(i, i + 5).map((_, j) => button(`❤️ ${i + j + 1}`, `cv:${round.id}:${i + j}`)));
-  }
-  rows.push([button("🏆 اعلام نتیجه", `cg:${round.id}:end`)]);
-  const votePanel = await sendMessage(env.BOT_TOKEN, chatId, "🗳 <b>کدوم بهتره؟</b>\nهر نفر یک رأی، تا ۳ دقیقه. اسم‌ها بعدش فاش می‌شن.", { inline_keyboard: rows }, fetchImpl, options);
-  if (votePanel?.message_id) {
+  try {
+    stickers = await render(deps, round.source, round.entries.map((e) => e.themeId));
+    await sendMessage(env.BOT_TOKEN, chatId, `🎬 <b>رونمایی! موضوع: ${round.topic}</b>`, undefined, fetchImpl, options);
+    for (let i = 0; i < stickers.length; i++) {
+      const sent = await sendSticker(
+        env.BOT_TOKEN,
+        { chatId, bytes: stickers[i], emoji: "✨", messageThreadId: round.threadId, replyMarkup: { inline_keyboard: [[button(`اثر شماره ${i + 1}`, "nav:noop")]] } },
+        fetchImpl
+      );
+      messages.push(sent?.message_id || 0);
+    }
+    await updateRounds(env, fetchImpl, (rounds) => void (rounds[String(chatId)] && (rounds[String(chatId)].messages = messages)));
+    const rows = [];
+    for (let i = 0; i < stickers.length; i += 5) {
+      rows.push(stickers.slice(i, i + 5).map((_, j) => button(`❤️ ${i + j + 1}`, `cv:${round.id}:${i + j}`)));
+    }
+    rows.push([button("🏆 اعلام نتیجه", `cg:${round.id}:end`)]);
+    const votePanel = await sendMessage(env.BOT_TOKEN, chatId, "🗳 <b>کدوم بهتره؟</b>\nهر نفر یک رأی، تا ۳ دقیقه. اسم‌ها بعدش فاش می‌شن.", { inline_keyboard: rows }, fetchImpl, options);
+    if (votePanel?.message_id) {
+      await updateRounds(env, fetchImpl, (rounds) => {
+        const current = rounds[String(chatId)];
+        if (current?.id === round.id && current.phase === "voting") current.voteMessageId = votePanel.message_id;
+      });
+    }
+  } catch (err) {
     await updateRounds(env, fetchImpl, (rounds) => {
       const current = rounds[String(chatId)];
-      if (current?.id === round.id && current.phase === "voting") current.voteMessageId = votePanel.message_id;
-    });
+      if (current?.id === round.id && current.phase === "voting" && !current.voteMessageId) {
+        current.phase = "open";
+        current.endsAt = Date.now() + VOTING_MS;
+      }
+    }).catch(() => undefined);
+    throw err;
   }
 }
 
 /** Announces the podium, pays the prizes and leaves only the winning sticker. */
 async function finish(deps: Deps, chatId: number, roundId: string): Promise<void> {
-  const round = await updateRounds(deps.env, deps.fetchImpl, (rounds) => {
+  const { env, fetchImpl } = deps;
+  const round = await updateRounds(env, fetchImpl, (rounds) => {
     const found = rounds[String(chatId)];
     if (!found || found.id !== roundId || found.phase !== "voting") return null;
-    delete rounds[String(chatId)];
     return structuredClone(found);
   });
   if (!round) return;
-  const { env, fetchImpl } = deps;
   const counts = round.entries.map((_, i) => Object.values(round.votes).filter((v) => v === i).length);
   const ranked = round.entries.map((entry, i) => ({ entry, i, votes: counts[i] })).sort((a, b) => b.votes - a.votes || a.i - b.i);
   const paid = round.entries.length >= MIN_FOR_PRIZE;
   let gift = "";
+  const payoutKey = `challenge_paid:${chatId}:${round.id}`;
   if (paid) {
+    let alreadyPaid = false;
     await updateGame(env, fetchImpl, (data) => {
+      const meta = ((data as unknown as Record<string, unknown>)._payouts ||= {}) as Record<string, boolean>;
+      if (meta[payoutKey]) {
+        alreadyPaid = true;
+        return;
+      }
+      meta[payoutKey] = true;
       ranked.slice(0, 3).forEach((winner, place) => {
         if (!winner.votes) return;
         const player = (data.players[String(winner.entry.userId)] ||= { name: winner.entry.name, points: 0, streak: 0, last: "", counts: [0, 0, 0, 0], best: -1, bestName: "", chats: [] });
@@ -191,9 +210,15 @@ async function finish(deps: Deps, chatId: number, roundId: string): Promise<void
         }
       });
     });
+    if (alreadyPaid) return;
   }
+  await updateRounds(env, fetchImpl, (rounds) => {
+    const found = rounds[String(chatId)];
+    if (found && found.id === roundId) delete rounds[String(chatId)];
+  });
+  const winnerIdx = ranked[0]?.i;
   for (const [i, messageId] of round.messages.entries()) {
-    if (i !== ranked[0].i && messageId) await telegram(deps, "deleteMessage", { chat_id: chatId, message_id: messageId });
+    if (i !== winnerIdx && messageId) await telegram(deps, "deleteMessage", { chat_id: chatId, message_id: messageId });
   }
   if (round.cardId) await telegram(deps, "unpinChatMessage", { chat_id: chatId, message_id: round.cardId });
   const medals = ["🥇", "🥈", "🥉"];

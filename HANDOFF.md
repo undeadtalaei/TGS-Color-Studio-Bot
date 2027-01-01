@@ -200,3 +200,8 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - Vercel automatic Preview check for this branch is **FAILURE**, not production success. For commit `cb36cfabea0f869ff3f0dded028261e2d5df7ff1`, GitHub status points to deployment `dpl_DSjFgwBL3s5GMnnt9PDr8FEhUWqK` and says to inspect Vercel logs with `npx vercel inspect ... --logs`. The Vercel dashboard/logs are not accessible through the connected GitHub tools in this session, so the root cause is unknown. The same Preview failure is reported on prior audit commits `d0a9b8c5e810c3ce7b34ef17fd57659571bb68c5` and `7139985752f7cd707154f2e6f3e211d0a812ac1b`. Do not claim Preview or production deployment succeeded; no production deploy was initiated by this audit.
 - Queue worker still needs lease-owner fencing and explicit handling of `mutateJob(...).persisted === false` after Telegram side effects. Challenge reveal/finish still needs recoverable/idempotent state transitions so a storage failure cannot lose a round or prizes. These remain P1 review items, not fixed.
 - PR #19 remains draft/open/unmerged. Continue without merging or deploying.
+
+## Audit update — 2027-01-02 (queue fencing & challenge payout idempotency)
+
+- Commit `151c4b3d207ffea7d936455dd98d38c94544dd64`: enforced lease fencing, `persisted` checks, and `dmNotifiedAt` rollback on failed Telegram delivery in `src/publish-worker.ts` (CI Run #184 passed).
+- Current audit pass: fixed premature round deletion before prize payout, added idempotent `_payouts` guard in `finish()`, and added reveal rollback on render/send failure in `src/challenge.ts`.

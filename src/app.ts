@@ -4804,26 +4804,6 @@ export function createApp(options: CreateAppOptions = {}) {
       });
     }
 
-    if (idempotencyKey) {
-      const existing = await publishJobStore.findByIdempotency(env, userId, idempotencyKey, fetchImpl);
-      if (existing) {
-        return c.json(
-          {
-            ok: true,
-            deduplicated: true,
-            jobId: existing.id,
-            status: existing.status,
-            setName: existing.setName,
-            total: existing.total,
-            cursor: existing.cursor,
-            nextRunAt: existing.nextRunAt,
-            pollUrl: `/api/publish-jobs/${existing.id}`,
-          },
-          200
-        );
-      }
-    }
-
     const botUsername = await resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(
       () => env.BOT_USERNAME || "bot"
     );
@@ -4852,27 +4832,31 @@ export function createApp(options: CreateAppOptions = {}) {
       updatedAt: now,
     };
 
-    const { persisted } = await publishJobStore.mutateJob(
-      env,
-      jobId,
-      () => job,
-      `feat(queue): enqueue publish job ${jobId} (${items.length} items)`,
-      fetchImpl
-    );
+    let enqueue: Awaited<ReturnType<typeof publishJobStore.enqueueJob>>;
+    try {
+      enqueue = await publishJobStore.enqueueJob(env, job, fetchImpl);
+    } catch {
+      return c.json({ ok: false, error: "Publish queue storage is temporarily unavailable; the job was not accepted" }, 503);
+    }
+    if (!enqueue.persisted) {
+      return c.json({ ok: false, error: "Publish queue storage is not configured; the job was not accepted" }, 503);
+    }
+    const savedJob = enqueue.job;
 
     return c.json(
       {
         ok: true,
-        persisted,
-        jobId: job.id,
-        status: job.status,
-        setName: job.setName,
-        total: job.total,
-        cursor: job.cursor,
-        nextRunAt: job.nextRunAt,
-        pollUrl: `/api/publish-jobs/${job.id}`,
+        persisted: true,
+        deduplicated: enqueue.deduplicated,
+        jobId: savedJob.id,
+        status: savedJob.status,
+        setName: savedJob.setName,
+        total: savedJob.total,
+        cursor: savedJob.cursor,
+        nextRunAt: savedJob.nextRunAt,
+        pollUrl: `/api/publish-jobs/${savedJob.id}`,
       },
-      202
+      enqueue.deduplicated ? 200 : 202
     );
   });
 

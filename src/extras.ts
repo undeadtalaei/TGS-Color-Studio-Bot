@@ -29,6 +29,7 @@ export type ExtrasContext = {
   mayUseAi: (chatId: number, userId: number, title?: string) => Promise<boolean>;
   botUsername: () => Promise<string>;
   kick: () => Promise<void>;
+  personalPackFor?: (userId: number) => Promise<{ name: string; title: string; count: number } | undefined>;
 };
 
 const PALETTES = FX_PRESETS.filter((p) => p.style.palette);

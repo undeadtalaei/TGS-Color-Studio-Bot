@@ -8,7 +8,7 @@ import { updateGame } from "./game.js";
 import { openJson, sealJson } from "./private-store.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "./tgs-analyzer.js";
 import { answerCallbackQuery, editMessageText, escapeHtml, fetchTelegramFileStream, getFileMeta, sendMessage, sendSticker, type FetchLike } from "./telegram-api.js";
-import { ownedThemes, pickLocked, RARITY_ICONS, themeById } from "./themes.js";
+import { levelOf, ownedThemes, pickLocked, RARITY_ICONS, themeById } from "./themes.js";
 import type { AppEnv, TelegramMessage } from "./types.js";
 
 export type Entry = { userId: number; name: string; themeId: string };
@@ -198,14 +198,26 @@ async function finish(deps: Deps, chatId: number, roundId: string): Promise<void
       ranked.slice(0, 3).forEach((winner, place) => {
         if (!winner.votes) return;
         const player = (data.players[String(winner.entry.userId)] ||= { name: winner.entry.name, points: 0, streak: 0, last: "", counts: [0, 0, 0, 0], best: -1, bestName: "", chats: [] });
-        player.points += [100, 50, 25][place];
+        const beforePoints = Number(player.points) || 0;
+        player.points = beforePoints + [100, 50, 25][place];
         player.chats = [chatId, ...player.chats.filter((id) => id !== chatId)].slice(0, 5);
+        player.owned ||= [];
         if (place === 0) {
-          player.owned ||= [];
+          player.challengeWins = (Number(player.challengeWins) || 0) + 1;
           const theme = pickLocked(player.owned, 2);
           if (theme) {
             player.owned.push(theme.id);
             gift = theme.name;
+            if (theme.rarity >= (player.best ?? -1)) {
+              player.best = theme.rarity;
+              player.bestName = theme.name;
+            }
+          }
+        }
+        for (let lvl = levelOf(beforePoints); lvl < levelOf(player.points); lvl++) {
+          for (let g = 0; g < 2; g++) {
+            const bonus = pickLocked(player.owned, null);
+            if (bonus) player.owned.push(bonus.id);
           }
         }
       });

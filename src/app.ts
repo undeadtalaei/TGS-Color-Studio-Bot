@@ -542,6 +542,7 @@ export function createApp(options: CreateAppOptions = {}) {
     mayUseAi: async (chatId, userId, title) =>
       (await groupStore.getSettings(env, chatId, title, fetchImpl)).aiAdminsOnly === false || (await isGroupAdmin(env, chatId, userId)),
     botUsername: () => resolveBotUsername(env.BOT_TOKEN, env.BOT_USERNAME, fetchImpl).catch(() => env.BOT_USERNAME || ""),
+    personalPackFor: async (userId) => (await userStore.getWorkspace(env, userId, fetchImpl).catch(() => null))?.personalStickerPack,
   });
   const FX_MENU_TEXT = "🎇 <b>استودیو افکت</b>\nیک لمس کن تا ساخته بشه. برای حس‌وحال دلخواه هم ریپلای کن: <code>/vibe شب بارونی</code>";
   const fxMenuKeyboard = (originKey: string) => {

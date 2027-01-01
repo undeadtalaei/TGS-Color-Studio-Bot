@@ -3,13 +3,13 @@ import { sourceLink } from "./card-source.js";
 import { challengeDay, type ExtrasContext, type Source } from "./extras.js";
 import { makeRainbowLottie, type FxStyle } from "./fx.js";
 import { recolorPack } from "./extras.js";
-import { levelOf, ownedThemes, pickLocked, pointsForLevel, RARITY_ICONS, themeById, TOTAL_THEMES, type Theme } from "./themes.js";
+import { levelOf, ownedThemes, pickLocked, pointsForLevel, RARITY_ICONS, themeById, THEMES, TOTAL_THEMES, type Theme } from "./themes.js";
 import { openJson, sealJson } from "./private-store.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "./tgs-analyzer.js";
 import { answerCallbackQuery, editMessageText, escapeHtml, fetchTelegramFileStream, getFileMeta, sendChatAction, sendMessage, sendSticker, type FetchLike } from "./telegram-api.js";
 import type { AppEnv, TelegramMessage } from "./types.js";
 
-export type Player = { name: string; points: number; streak: number; last: string; counts: number[]; best: number; bestName: string; chats: number[]; owned?: string[] };
+export type Player = { name: string; points: number; streak: number; last: string; counts: number[]; best: number; bestName: string; chats: number[]; owned?: string[]; challengeWins?: number };
 export type GameData = { serial: number; players: Record<string, Player> };
 type User = { id: number; first_name?: string; last_name?: string };
 
@@ -103,8 +103,9 @@ export async function spin(
     player.streak = player.last === yesterdayOf(day) ? player.streak + 1 : 1;
     const gained = RARITIES[rarity].points + Math.min(10, (player.streak - 1) * 2);
     Object.assign(player, { name: nameOf(user), last: day, points: player.points + gained });
-    player.counts[rarity]++;
-    if (rarity >= player.best) Object.assign(player, { best: rarity, bestName: look.name });
+    player.counts = Array.isArray(player.counts) && player.counts.length === 4 ? player.counts : [0, 0, 0, 0];
+    player.counts[look.rarity] = (Number(player.counts[look.rarity]) || 0) + 1;
+    if (look.rarity >= (player.best ?? -1)) Object.assign(player, { best: look.rarity, bestName: look.name });
     if (chat.type !== "private") player.chats = [chat.id, ...player.chats.filter((id) => id !== chat.id)].slice(0, 5);
     // Every new level brings two bonus themes.
     const gifts: Theme[] = [];
@@ -149,21 +150,111 @@ export async function spin(
   return "spun";
 }
 
-async function profileText(ctx: ExtrasContext, user: User): Promise<string> {
-  const player = await updateGame(ctx.env, ctx.fetchImpl, (d) => d.players[String(user.id)], false);
-  if (!player?.last) return "هنوز کارتی نداری! روی یک استیکر متحرک ریپلای کن و <code>/spin</code> بزن 🎰";
-  const rank = rankOf(player.points);
+function nextSpinCountdown(now = Date.now()): string {
+  const tehranMs = (now + 3.5 * 3600_000) % 86_400_000;
+  const remainingMin = Math.max(1, Math.ceil((86_400_000 - tehranMs) / 60_000));
+  const hours = Math.floor(remainingMin / 60);
+  const mins = remainingMin % 60;
+  if (hours > 0 && mins > 0) return `${hours} ساعت و ${mins} دقیقه دیگر`;
+  if (hours > 0) return `${hours} ساعت دیگر`;
+  return `${mins} دقیقه دیگر`;
+}
+
+export async function profileText(ctx: ExtrasContext, user: User, chat?: { id: number; type: string }, now = Date.now()): Promise<string> {
+  const [players, personalPack] = await Promise.all([
+    updateGame(ctx.env, ctx.fetchImpl, (d) => structuredClone(d.players), false),
+    ctx.personalPackFor ? ctx.personalPackFor(user.id).catch(() => undefined) : Promise.resolve(undefined),
+  ]);
+  const userKey = String(user.id);
+  const player = players[userKey];
+  const points = Math.max(0, Number(player?.points) || 0);
+  const counts = Array.isArray(player?.counts) ? player.counts.map((c) => Math.max(0, Number(c) || 0)) : [0, 0, 0, 0];
+  const totalSpins = counts.reduce((sum, n) => sum + n, 0);
+  const challengeWins = Math.max(0, Number(player?.challengeWins) || 0);
+  const owned = ownedThemes(player?.owned);
+  const hasProgress = Boolean(
+    player &&
+      (player.last || points > 0 || totalSpins > 0 || challengeWins > 0 || (player.owned?.length ?? 0) > 0)
+  );
+  if (!hasProgress && !personalPack) {
+    return [
+      "هنوز کارتی نداری! روی یک استیکر متحرک ریپلای کن و <code>/spin</code> بزن 🎰",
+      `🎨 ${owned.length} تم رایگان از الان با <code>/themes</code> برات بازه.`,
+    ].join("\n");
+  }
+
+  const displayName = nameOf(user) !== "ناشناس" ? nameOf(user) : player?.name || "ناشناس";
+  const rank = rankOf(points);
+  const level = levelOf(points);
+  const levelStart = pointsForLevel(level);
+  const levelEnd = pointsForLevel(level + 1);
+  const levelFilled =
+    levelEnd > levelStart
+      ? Math.max(0, Math.min(10, Math.floor(((points - levelStart) / (levelEnd - levelStart)) * 10)))
+      : 10;
+  const levelBar = "▰".repeat(levelFilled) + "▱".repeat(10 - levelFilled);
+
+  const today = challengeDay(now).day;
+  const activeStreak =
+    player?.last === today || player?.last === yesterdayOf(today)
+      ? Math.max(0, Number(player?.streak) || 0)
+      : 0;
+  const streakBonus = Math.min(10, Math.max(0, activeStreak - 1) * 2);
+
+  const globalRanked = Object.entries(players)
+    .filter(([, p]) => (Number(p?.points) || 0) > 0)
+    .sort(([, a], [, b]) => (Number(b.points) || 0) - (Number(a.points) || 0));
+  const globalIndex = globalRanked.findIndex(([id]) => id === userKey);
+
+  let groupRankLine = "";
+  if (chat && chat.type !== "private") {
+    const groupRanked = Object.entries(players)
+      .filter(([, p]) => Array.isArray(p?.chats) && p.chats.includes(chat.id))
+      .sort(([, a], [, b]) => (Number(b.points) || 0) - (Number(a.points) || 0));
+    const groupIndex = groupRanked.findIndex(([id]) => id === userKey);
+    if (groupIndex >= 0) {
+      groupRankLine = `🏆 رتبه در این گروه: <b>#${groupIndex + 1}</b> از ${groupRanked.length}`;
+    }
+  }
+  const globalRankLine = globalIndex >= 0 ? `🌍 رتبه کل: <b>#${globalIndex + 1}</b> از ${globalRanked.length}` : "";
+  const rankLines = [groupRankLine, globalRankLine].filter(Boolean);
+
+  const rarityLines = RARITIES.map((r, i) => {
+    const have = owned.filter((t) => t.rarity === i).length;
+    const total = THEMES.filter((t) => t.rarity === i).length;
+    return `${r.label}: ${have} از ${total}`;
+  }).reverse();
+
+  const earned = owned.filter((t) => !t.free);
+  const recordedBest = player?.bestName ? THEMES.find((t) => t.name === player.bestName) : undefined;
+  const bestTheme =
+    earned[0] && (!recordedBest || earned[0].rarity > recordedBest.rarity)
+      ? earned[0]
+      : recordedBest || earned[0];
+
+  const packLine = personalPack?.name
+    ? `📦 پک شخصی: <a href="https://t.me/addstickers/${personalPack.name}">${escapeHtml(personalPack.title)}</a> (${personalPack.count} استیکر)`
+    : ctx.personalPackFor
+      ? "📦 پک شخصی: هنوز نساختی (روی استیکر رنگ‌شده <code>/save</code> بزن)"
+      : "";
+
   return [
-    `🎴 <b>${escapeHtml(player.name)}</b>`,
-    rank.title,
-    `⭐️ لول ${levelOf(player.points)}  •  ${player.points} / ${pointsForLevel(levelOf(player.points) + 1)}`,
-    `📚 تم‌ها: ${ownedThemes(player.owned).length} از ${TOTAL_THEMES}`,
-    levelOf(player.points) >= 5 ? "🔓 رنگ‌سازی آزاد (/vibe و /c) باز است" : "🔒 رنگ‌سازی آزاد از لول ۵",
+    `🎴 <b>${escapeHtml(displayName)}</b>`,
+    `${rank.title}${rank.next ? `  •  ${rank.next - points} تا لقب بعدی` : "  •  حداکثر لقب"}`,
+    `⭐️ لول ${level}  •  ${points} / ${levelEnd} امتیاز`,
+    `${levelBar}  (هر لول جدید = ۲ تم هدیه)`,
+    ...(rankLines.length ? ["", ...rankLines] : []),
     "",
-    ...RARITIES.map((r, i) => `${r.label}: ${player.counts[i]}`).reverse(),
+    `📚 کلکسیون تم‌ها: <b>${owned.length}</b> از ${TOTAL_THEMES}  (🔒 ${TOTAL_THEMES - owned.length})`,
+    ...rarityLines,
     "",
-    `✨ بهترین کارت: ${player.bestName}`,
-    player.last === challengeDay().day ? "⏳ چرخش بعدی: فردا" : "🎰 چرخش امروزت آماده است!",
+    `✨ بهترین تم: ${bestTheme ? `${RARITY_ICONS[bestTheme.rarity]} ${bestTheme.name}` : "—"}`,
+    `🔥 استریک فعال: ${activeStreak} روز${streakBonus > 0 ? ` (+${streakBonus} بونوس)` : ""}`,
+    `🎰 کل چرخش‌ها: ${totalSpins}${challengeWins > 0 ? `  •  🥇 برد چالش: ${challengeWins}` : ""}`,
+    ...(packLine ? [packLine] : []),
+    player?.last === today
+      ? `⏳ چرخش بعدی: ${nextSpinCountdown(now)}`
+      : "🎰 چرخش امروزت آماده است! (ریپلای + <code>/spin</code>)",
   ].join("\n");
 }
 
@@ -238,7 +329,7 @@ export async function handleGameMessage(ctx: ExtrasContext, msg: TelegramMessage
   const command = match[1].toLowerCase();
   const say = (text: string) => sendMessage(ctx.env.BOT_TOKEN, msg.chat.id, text, undefined, ctx.fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: msg.message_thread_id });
   try {
-    if (command === "me") await say(await profileText(ctx, msg.from));
+    if (command === "me") await say(await profileText(ctx, msg.from, msg.chat));
     else if (command === "top") await say(inGroup ? await topText(ctx, msg.chat.id) : "🏆 جدول امتیازها مخصوص گروه‌هاست؛ منو به گروهت اضافه کن!");
     else if (command !== "spin") {
       const replied = msg.reply_to_message;

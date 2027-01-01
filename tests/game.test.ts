@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { handleGameCallback, handleGameMessage, rankOf, rollRarity, spin, updateGame } from "../src/game.js";
+import { handleGameCallback, handleGameMessage, profileText, rankOf, rollRarity, spin, updateGame } from "../src/game.js";
 import type { ExtrasContext } from "../src/extras.js";
 import { compressLottieToTgs } from "../src/tgs-analyzer.js";
 
@@ -57,5 +57,57 @@ describe("theme buttons", () => {
     expect(sent).toContain("sendSticker");
     expect((await handleGameCallback(ctx, tap("fxr:k:neon")))?.handled).toBe("themes_list");
     expect((await handleGameCallback(ctx, tap("tu:k:rainbow")))?.handled).toBe("theme_locked");
+  });
+});
+
+describe("/me profile accuracy and completeness", () => {
+  it("shows accurate owned rarity breakdown, streak, ranks, personal pack, and challenge winners without retired /vibe copy", async () => {
+    const { ctx } = await setup();
+    ctx.personalPackFor = async () => ({ name: "my_pack_by_bot", title: "پک من", count: 7 });
+
+    // Seed a challenge winner who never ran /spin (last === "")
+    await updateGame(ctx.env, ctx.fetchImpl, (d) => {
+      d.players["501"] = {
+        name: "ChallengeWinner",
+        points: 100,
+        streak: 0,
+        last: "",
+        counts: [0, 0, 0, 0],
+        best: 2,
+        bestName: "شفق یاقوتی",
+        chats: [-5],
+        owned: ["t161", "t1", "t2"], // 1 epic + 2 common + 4 free = 7 owned
+        challengeWins: 1,
+      };
+      d.players["502"] = {
+        name: "TopPlayer",
+        points: 250,
+        streak: 4,
+        last: "2020-01-01", // stale streak -> must show 0 active streak
+        counts: [2, 1, 0, 0],
+        best: 1,
+        bestName: "🌈 رنگین‌کمون",
+        chats: [-5],
+        owned: ["rainbow"],
+      };
+    });
+
+    const winnerCard = await profileText(ctx, { id: 501, first_name: "Sara" }, chat);
+    expect(winnerCard).toContain("Sara");
+    expect(winnerCard).not.toContain("هنوز کارتی نداری");
+    expect(winnerCard).not.toContain("/vibe");
+    expect(winnerCard).toContain("📚 کلکسیون تم‌ها: <b>7</b> از 200");
+    expect(winnerCard).toContain("🟣 حماسی: 1 از 28");
+    expect(winnerCard).toContain("⚪️ معمولی: 6 از 110");
+    expect(winnerCard).toContain("🥇 برد چالش: 1");
+    expect(winnerCard).toContain("🏆 رتبه در این گروه:");
+    expect(winnerCard).toContain("🌍 رتبه کل:");
+    expect(winnerCard).toContain("📦 پک شخصی:");
+    expect(winnerCard).toContain("7 استیکر");
+    expect(winnerCard).toContain("چرخش امروزت آماده است");
+
+    const staleStreakCard = await profileText(ctx, { id: 502, first_name: "Reza" }, chat);
+    expect(staleStreakCard).toContain("🔥 استریک فعال: 0 روز");
+    expect(staleStreakCard).toContain("🎰 کل چرخش‌ها: 3");
   });
 });

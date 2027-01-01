@@ -1,10 +1,8 @@
-/** /save accepts only a sticker the bot colored for this same person, and only for a short time. */
+/** /save accepts only a sticker the bot colored for this same person (no time limit). */
 import { splitOwner } from "./panels.js";
 import type { TelegramMessage } from "./types.js";
 
-export const SAVE_WINDOW_SECONDS = 60;
-
-export function saveRefusal(msg: TelegramMessage, botToken: string, now = Date.now()): string | null {
+export function saveRefusal(msg: TelegramMessage, botToken: string, _now?: number): string | null {
   const reply = msg.reply_to_message as (TelegramMessage & { date?: number; reply_markup?: { inline_keyboard?: Array<Array<{ callback_data?: string }>> } }) | undefined;
   const botId = Number(botToken.split(":")[0]);
   if (!reply?.sticker || reply.from?.id !== botId) {
@@ -14,9 +12,6 @@ export function saveRefusal(msg: TelegramMessage, botToken: string, now = Date.n
   if (msg.chat.type !== "private") {
     const mine = (reply.reply_markup?.inline_keyboard || []).flat().some((b) => splitOwner(b.callback_data || "").owner === msg.from?.id);
     if (!mine) return "🔒 فقط استیکر خودت رو می‌تونی ذخیره کنی.";
-  }
-  if (!reply.date || now / 1000 - reply.date > SAVE_WINDOW_SECONDS) {
-    return `⌛️ مهلت ذخیره تموم شده (${SAVE_WINDOW_SECONDS} ثانیه). دوباره رنگش کن و سریع <code>/save</code> بزن.`;
   }
   return null;
 }

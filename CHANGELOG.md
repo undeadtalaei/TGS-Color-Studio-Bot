@@ -1,5 +1,8 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
+
+## 2027-01-01
+- Synced Mini App/site (`TGS-Color-Studio/index.html`) with themes terminology (200 themes, 4 free) and level-5 free coloring gating status banner.
 ## Free coloring unlocks at level 5 (src/shortcuts.ts)
 - /vibe, /c, /r, photo colors and their buttons are locked below level 5; AI pack themes stay open; ADMIN_IDS exempt.
 

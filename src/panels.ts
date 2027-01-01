@@ -6,7 +6,7 @@ import { RETIRED_BUTTON } from "./shortcuts.js";
 import type { FetchLike } from "./telegram-api.js";
 
 const ANONYMOUS_ADMIN = 1087968824;
-const SHARED = /^(sp:|ch:|pkr:|nav:noop)/; // meant for everyone
+const SHARED = /^(sp:|ch:|cg:|cv:|pkr:|nav:noop)/; // meant for everyone
 
 export function splitOwner(data: string): { data: string; owner: number | null } {
   const match = /^(.*)~([0-9a-z]+)$/.exec(data);

@@ -1,6 +1,9 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 
+## New challenge (src/challenge.ts)
+- Admin starts on a sticker (10/30/60 min). Secret entries in private chat with owned themes, anonymous reveal, one vote each (3 min), podium; only the winner sticker stays. Prizes need 3+ entries. The queue driver must also watch assets/challenge.json.
+
 ## /save limits (src/save-guard.ts)
 - Only stickers the bot colored for the same user, within 60 seconds. Spin stickers now carry buttons so their owner is known.
 

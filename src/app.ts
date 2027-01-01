@@ -1,6 +1,7 @@
 import { gateRetiredButton, redirectRetired } from "./shortcuts.js";
 import { panelFetch, splitOwner } from "./panels.js";
 import { saveRefusal } from "./save-guard.js";
+import { handleChallengeCallback, handleChallengeMessage, tickChallenges, type ChallengeContext } from "./challenge.js";
 import { handleAnalysisCallback, handleAnalysisMessage, type AnalysisContext } from "./analysis-flow.js";
 import { handleGameCallback, handleGameMessage, updateGame } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
@@ -418,6 +419,11 @@ export function createApp(options: CreateAppOptions = {}) {
       signal: AbortSignal.timeout(1500),
     }).catch(() => undefined);
   };
+  const challengeContext = (env: AppEnv, origin: string, send: typeof fetchImpl): ChallengeContext => ({
+    ...extrasContext(env, origin),
+    fetchImpl: send,
+    isGroupAdmin: (chatId, userId) => isGroupAdmin(env, chatId, userId),
+  });
   const extrasContext = (env: AppEnv, origin: string): ExtrasContext => ({
     kick: () => kickPackTick(env, origin),
     env,
@@ -1527,6 +1533,8 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.json({ ok: true, handled: "panel_not_yours" });
       }
       cq.data = panel.data;
+      const challengeCb = await handleChallengeCallback(challengeContext(env, new URL(c.req.url).origin, fetchImpl), cq);
+      if (challengeCb) return c.json(challengeCb);
       const analysisCb = await handleAnalysisCallback(analysisContext(), cq);
       if (analysisCb) return c.json(analysisCb);
       if (!options.legacyTools) {
@@ -2959,6 +2967,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const chatId = msg.chat.id;
     const threadId = msg.message_thread_id;
     if (!options.legacyTools) await redirectRetired({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, msg);
+    const challengeMsg = await handleChallengeMessage(challengeContext(env, new URL(c.req.url).origin, fetchImpl), msg);
+    if (challengeMsg) return c.json(challengeMsg);
     const analysisMsg = await handleAnalysisMessage(analysisContext(), msg);
     if (analysisMsg) return c.json(analysisMsg);
     const inGroup = isGroupChat(msg.chat);
@@ -4888,12 +4898,14 @@ export function createApp(options: CreateAppOptions = {}) {
     const env = getEnv(c);
     // Open on purpose: a tick only advances jobs that users already queued, and leases stop overlap.
     if (!env.BOT_TOKEN) return c.json({ ok: false }, 503);
-    const { pending } = await runPackTick({
+    const deps = {
       env,
       fetchImpl,
-      partsFor: async (setName) => (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [],
-    });
-    return c.json({ ok: true, pending });
+      partsFor: async (setName?: string) => (setName ? (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [] : []),
+    };
+    const packs = await runPackTick(deps);
+    const challenge = await tickChallenges(deps).catch(() => ({ pending: false }));
+    return c.json({ ok: true, pending: packs.pending || challenge.pending });
   });
 
   app.get("/api/publish-jobs/tick", handlePublishJobsTick);

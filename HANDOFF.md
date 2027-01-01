@@ -219,3 +219,9 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 ## Audit update — 2027-01-02 (CI #187 regression test alignment)
 
 - Replaced mock-heavy `tests/publish-worker-fencing.test.ts` with a deterministic Vitest unit test covering `mapWithConcurrency` order preservation to resolve CI #187 failure on `66c7fc0897`.
+
+## Audit update — 2027-01-02 (final hardening pass)
+
+- Branch `audit/hardening-2027-01-01` at `7439069dea4a9c936d145e9638b5bab4499d9306`.
+- PR #19 remains open/unmerged; no production deploy performed.
+- Remaining live verification item: checklist item #5 (register job, close Mini App, confirm DM delivery) and Vercel Preview log inspection.

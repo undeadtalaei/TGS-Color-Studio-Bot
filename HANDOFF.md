@@ -191,3 +191,12 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
   - Vitest `5.1.2`: 19 test files, 119/119 tests passed.
 - PR #19 remains draft/open/unmerged and no deployment was performed.
 - Remaining high-priority review: queue worker lease fencing and persistence after Telegram side effects; challenge payout/reveal recovery after partial failure; webhook request body size cap; complete API route review. Do not mark the audit complete yet.
+
+
+## Final status addendum — 2027-01-02
+
+- Current audit branch head: `cb36cfabea0f869ff3f0dded028261e2d5df7ff1`.
+- GitHub Actions run #182 (run ID `53198443549`) for this exact head: **SUCCESS**. Blocking dependency audit gate passed; both audit outputs reported 0 vulnerabilities; Vitest `5.1.2`; TypeScript passed; 19 test files and 119/119 tests passed.
+- Vercel automatic Preview check for this branch is **FAILURE**, not production success. For commit `cb36cfabea0f869ff3f0dded028261e2d5df7ff1`, GitHub status points to deployment `dpl_DSjFgwBL3s5GMnnt9PDr8FEhUWqK` and says to inspect Vercel logs with `npx vercel inspect ... --logs`. The Vercel dashboard/logs are not accessible through the connected GitHub tools in this session, so the root cause is unknown. The same Preview failure is reported on prior audit commits `d0a9b8c5e810c3ce7b34ef17fd57659571bb68c5` and `7139985752f7cd707154f2e6f3e211d0a812ac1b`. Do not claim Preview or production deployment succeeded; no production deploy was initiated by this audit.
+- Queue worker still needs lease-owner fencing and explicit handling of `mutateJob(...).persisted === false` after Telegram side effects. Challenge reveal/finish still needs recoverable/idempotent state transitions so a storage failure cannot lose a round or prizes. These remain P1 review items, not fixed.
+- PR #19 remains draft/open/unmerged. Continue without merging or deploying.

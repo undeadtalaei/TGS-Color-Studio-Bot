@@ -256,16 +256,14 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
               (u, i) =>
                 `${i + 1}. <b>${escapeHtml(u.name)}</b> (<code>${escapeHtml(u.userId)}</code>) — Lvl ${u.level} | ${u.points} pts | 🔥${u.streak} | 🎨${u.ownedThemes}`
             )
-            .join("
-");
+            .join("\n");
     return [
       "👥 <b>آمار کاربران (برترین‌ها)</b>",
       `کل کاربران: <b>${o.totalUsers}</b> | فعال ۲۴ساعت: <b>${o.active24h}</b> | فعال ۷روز: <b>${o.active7d}</b>`,
       `سطح ≥ ۵ (رنگ‌آمیزی آزاد باز): <b>${o.level5PlusUsers}</b> | میانگین سطح: <b>${o.avgLevel}</b>`,
       "",
       rows,
-    ].join("
-");
+    ].join("\n");
   }
 
   if (section === "groups") {
@@ -277,15 +275,13 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
               (g, i) =>
                 `${i + 1}. <code>${g.chatId}</code> — اعضا: <b>${g.membersCount}</b> | امتیاز: <b>${g.totalPoints}</b> | Job: <b>${g.jobsCount}</b>`
             )
-            .join("
-");
+            .join("\n");
     return [
       "🏘️ <b>آمار گروه‌ها و چت‌ها</b>",
       `تعداد گروه‌ها/چت‌ها: <b>${o.totalGroups}</b> | کاربران چندگروهه: <b>${o.multiGroupUsers}</b>`,
       "",
       rows,
-    ].join("
-");
+    ].join("\n");
   }
 
   if (section === "queue") {
@@ -294,8 +290,7 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
         ? "مورد گیرکرده یا خطادار نیست."
         : q.stuckJobs
             .map((j) => `• <code>${escapeHtml(j.id)}</code> (${escapeHtml(j.title)}) [${j.status}]${j.lastError ? ` — ${escapeHtml(j.lastError.slice(0, 80))}` : ""}`)
-            .join("
-");
+            .join("\n");
     return [
       "📦 <b>سلامت صف انتشار پس‌زمینه</b>",
       `Queued: <b>${q.queued}</b> | Running: <b>${q.running}</b> | Done: <b>${q.done}</b>`,
@@ -304,8 +299,7 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
       "",
       "<b>موارد نیازمند بررسی:</b>",
       stuckLines,
-    ].join("
-");
+    ].join("\n");
   }
 
   if (section === "themes") {
@@ -314,14 +308,12 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
       `پک‌های شناخته‌شده: <b>${o.knownPacksCount}</b>`,
       `پک‌های یادگرفته‌شده (Anatomy): <b>${o.learnedPacksCount}</b>`,
       "سیاست فعلی: ۲۰۰ تم (۴ رایگان + بازشونده با /spin و ارتقا) + تم‌های هوشمند پک همیشه باز + قفل رنگ آزاد زیر سطح ۵.",
-    ].join("
-");
+    ].join("\n");
   }
 
   if (section === "security") {
     const flag = (ok: boolean) => (ok ? "✅" : "❌");
-    const warnLines = s.warnings.length === 0 ? "✅ هشداری وجود ندارد." : s.warnings.map((w) => `• ${escapeHtml(w)}`).join("
-");
+    const warnLines = s.warnings.length === 0 ? "✅ هشداری وجود ندارد." : s.warnings.map((w) => `• ${escapeHtml(w)}`).join("\n");
     return [
       "🛡️ <b>وضعیت امنیت، محیط و اتصال‌ها</b>",
       `${flag(s.hasBotToken)} BOT_TOKEN | ${flag(s.hasGithubToken)} GITHUB_TOKEN`,
@@ -331,8 +323,7 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
       "",
       "<b>هشدارها:</b>",
       warnLines,
-    ].join("
-");
+    ].join("\n");
   }
 
   if (section === "export") {
@@ -354,8 +345,7 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
       null,
       2
     );
-    return ["📤 <b>خروجی خلاصه JSON برای ادمین</b>", `<pre>${escapeHtml(compact.slice(0, 3400))}</pre>`].join("
-");
+    return ["📤 <b>خروجی خلاصه JSON برای ادمین</b>", `<pre>${escapeHtml(compact.slice(0, 3400))}</pre>`].join("\n");
   }
 
   return [
@@ -367,8 +357,7 @@ export function formatAdminSectionHtml(report: AdminAnalyticsReport, section: Ad
     `🏘️ گروه‌ها/چت‌ها: <b>${o.totalGroups}</b> | پک‌های یادگرفته‌شده: <b>${o.learnedPacksCount}</b>`,
     `📦 صف انتشار: کل <b>${o.totalJobs}</b> | موفق <b>${q.done}</b> | در صف <b>${q.queued}</b> | خطا/ریتری <b>${q.failed + q.partialRetry + q.waitingFlood}</b>`,
     `⚠️ هشدارهای محیطی: <b>${s.warnings.length}</b>`,
-  ].join("
-");
+  ].join("\n");
 }
 
 export function buildAdminAnalyticsKeyboard() {

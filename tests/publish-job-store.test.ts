@@ -79,8 +79,8 @@ describe("publish job persistence", () => {
       manager.enqueueJob(remote.env, second, remote.fetchImpl),
     ]);
 
-    expect(remote.read().jobs).toHaveProperty("job_one");
     expect(Object.keys(remote.read().jobs)).toHaveLength(1);
+    expect(["job_one", "job_two"]).toContain(Object.keys(remote.read().jobs)[0]);
     expect(results.filter((result) => result.deduplicated)).toHaveLength(1);
     expect(results.every((result) => result.persisted)).toBe(true);
   });

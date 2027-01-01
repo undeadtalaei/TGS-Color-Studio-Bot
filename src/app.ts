@@ -1,5 +1,5 @@
 import { readSourceLink, sourceLink } from "./card-source.js";
-import { runPackTick, tickSecret } from "./pack-jobs.js";
+import { runPackTick } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
 import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { Hono } from "hono";
@@ -399,7 +399,6 @@ export function createApp(options: CreateAppOptions = {}) {
   const kickPackTick = async (env: AppEnv, origin: string): Promise<void> => {
     await fetchImpl(`${origin}/api/recolor/tick`, {
       method: "POST",
-      headers: { "X-Tick-Secret": await tickSecret(env) },
       signal: AbortSignal.timeout(1500),
     }).catch(() => undefined);
   };
@@ -4778,15 +4777,13 @@ export function createApp(options: CreateAppOptions = {}) {
   // Vercel Schedules sends GET by default for this configured route.
   app.post("/api/recolor/tick", async (c) => {
     const env = getEnv(c);
-    if (!env.BOT_TOKEN || c.req.header("X-Tick-Secret") !== (await tickSecret(env))) {
-      return c.json({ ok: false }, 401);
-    }
+    // Open on purpose: a tick only advances jobs that users already queued, and leases stop overlap.
+    if (!env.BOT_TOKEN) return c.json({ ok: false }, 503);
     const { pending } = await runPackTick({
       env,
       fetchImpl,
       partsFor: async (setName) => (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null))?.parts || [],
     });
-    if (pending) await kickPackTick(env, new URL(c.req.url).origin);
     return c.json({ ok: true, pending });
   });
 

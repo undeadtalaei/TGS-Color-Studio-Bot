@@ -37,8 +37,9 @@ type Parts = Array<{ hex: string; role: string; label?: string }>;
 const FILE = "assets/recolor-jobs.json";
 const PACK_LIMIT = 50;
 const FIRST_BATCH = 10;
-const MAX_WAIT_MS = 40_000;
-const WORK_MS = 45_000;
+// Waiting plus working must stay well under the 60 s serverless limit.
+const MAX_WAIT_MS = 30_000;
+const WORK_MS = 40_000;
 let memory: Jobs = {};
 
 /** Reads, changes and saves the job list; retries when another instance saved first. */
@@ -77,12 +78,6 @@ export async function updateJobs<T>(env: AppEnv, fetchImpl: FetchLike, change: (
     if (res.ok) return result;
     if (attempt >= 3 || (res.status !== 409 && res.status !== 422)) throw new Error("job not saved");
   }
-}
-
-/** Shared secret for the tick endpoint, derived so nothing new has to be configured. */
-export async function tickSecret(env: AppEnv): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`recolor-tick:${env.BOT_TOKEN}`));
-  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 const resumeKeyboard = { inline_keyboard: [[{ text: "▶️ ادامه", callback_data: "pkr:go" }]] };
@@ -205,7 +200,12 @@ export async function runPackTick(deps: Deps): Promise<{ pending: boolean }> {
     const free = Object.entries(jobs).filter(([, j]) => j.leaseUntil < Date.now()).sort(([, a], [, b]) => a.nextAt - b.nextAt)[0];
     return free ? { id: free[0], nextAt: free[1].nextAt } : null;
   }, false);
-  if (!next) return { pending: false }; // nothing to do, or another instance holds every job
+  if (!next) {
+    // Either nothing is queued, or another instance holds every job: the driver should check back.
+    const queued = await updateJobs(env, fetchImpl, (jobs) => Object.keys(jobs).length > 0, false);
+    if (queued) await sleep(15_000);
+    return { pending: queued };
+  }
   const wait = next.nextAt - Date.now();
   if (wait > MAX_WAIT_MS) {
     await sleep(MAX_WAIT_MS);
@@ -215,10 +215,10 @@ export async function runPackTick(deps: Deps): Promise<{ pending: boolean }> {
   const job = await updateJobs(env, fetchImpl, (jobs) => {
     const found = jobs[next.id];
     if (!found || found.leaseUntil >= Date.now()) return null;
-    found.leaseUntil = Date.now() + 70_000;
+    found.leaseUntil = Date.now() + 65_000;
     return { ...found };
   });
-  if (!job) return { pending: false };
+  if (!job) return { pending: true };
   let done = false;
   try {
     done = await work(deps, job, Date.now() + Math.max(5000, WORK_MS - Math.max(0, wait)));

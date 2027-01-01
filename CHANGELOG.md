@@ -1,5 +1,8 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
+## /recolorpack no longer stalls
+- A GitHub Actions workflow in the data repo (.github/workflows/recolor-driver.yml) calls POST /api/recolor/tick until the queue is empty; the bot no longer chains its own calls.
+
 ## UI: one clear sticker menu
 - After sending a sticker: random, themes, effects, whole pack, up to 3 pack themes, studio, home. Themes screen links to effects and whole pack; analysis deletion is via /packs.
 

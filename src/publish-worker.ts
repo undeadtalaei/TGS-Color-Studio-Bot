@@ -136,34 +136,46 @@ export async function runPublishQueueWorker(
         }
       }
 
+      const hasValidLease = (cur: PublishJob | null): cur is PublishJob =>
+        Boolean(
+          cur &&
+            cur.status === "running" &&
+            cur.leaseOwner === workerId &&
+            (cur.leaseUntil || 0) > Date.now()
+        );
+
       const isDone = createdOnTelegram && cursor >= items.length;
       if (isDone) {
-        const shouldNotify = !job.dmNotifiedAt;
-        await jobStore.mutateJob(
+        let notifiedAt: number | undefined;
+        const { job: savedJob, persisted } = await jobStore.mutateJob(
           env,
           job.id,
-          (cur) =>
-            cur
-              ? {
-                  ...cur,
-                  status: "done",
-                  cursor,
-                  items,
-                  createdOnTelegram: true,
-                  packUrl,
-                  leaseOwner: undefined,
-                  leaseUntil: undefined,
-                  dmNotifiedAt: cur.dmNotifiedAt || Date.now(),
-                  lastError: undefined,
-                }
-              : null,
+          (cur) => {
+            if (!hasValidLease(cur)) return cur;
+            notifiedAt = cur.dmNotifiedAt || Date.now();
+            return {
+              ...cur,
+              status: "done",
+              cursor,
+              items,
+              createdOnTelegram: true,
+              packUrl,
+              leaseOwner: undefined,
+              leaseUntil: undefined,
+              dmNotifiedAt: notifiedAt,
+              lastError: undefined,
+            };
+          },
           `feat(queue): complete publish job ${job.id}`,
           fetchImpl
         );
+        if (!persisted || !savedJob || savedJob.status !== "done") {
+          continue;
+        }
         summary.completed++;
 
-        if (shouldNotify) {
-          await sendMessage(
+        if (!job.dmNotifiedAt && notifiedAt) {
+          const sent = await sendMessage(
             env.BOT_TOKEN,
             job.chatId,
             [
@@ -175,29 +187,41 @@ export async function runPublishQueueWorker(
             ].join("\n"),
             { inline_keyboard: [[{ text: "➕ افزودن پک به تلگرام", url: packUrl }]] },
             fetchImpl
-          ).catch(() => undefined);
+          )
+            .then(() => true)
+            .catch(() => false);
+          if (!sent) {
+            await jobStore.mutateJob(
+              env,
+              job.id,
+              (cur) => (cur && cur.status === "done" ? { ...cur, dmNotifiedAt: undefined } : cur),
+              `chore(queue): clear dmNotifiedAt after send failure for ${job.id}`,
+              fetchImpl
+            ).catch(() => undefined);
+          }
         }
       } else {
-        await jobStore.mutateJob(
+        const { persisted } = await jobStore.mutateJob(
           env,
           job.id,
-          (cur) =>
-            cur
-              ? {
-                  ...cur,
-                  status: "queued",
-                  cursor,
-                  items,
-                  createdOnTelegram,
-                  packUrl,
-                  leaseOwner: undefined,
-                  leaseUntil: undefined,
-                  nextRunAt: Date.now() + 2500,
-                }
-              : null,
+          (cur) => {
+            if (!hasValidLease(cur)) return cur;
+            return {
+              ...cur,
+              status: "queued",
+              cursor,
+              items,
+              createdOnTelegram,
+              packUrl,
+              leaseOwner: undefined,
+              leaseUntil: undefined,
+              nextRunAt: Date.now() + 2500,
+            };
+          },
           `chore(queue): checkpoint publish job ${job.id} at ${cursor}/${job.total}`,
           fetchImpl
         );
+        if (!persisted) continue;
       }
     } catch (err) {
       const isTg = err instanceof TelegramApiError;
@@ -209,56 +233,56 @@ export async function runPublishQueueWorker(
 
       if (isFlood) {
         const waitSec = Math.max(5, retryAfterSec || 30) + 2;
-        await jobStore.mutateJob(
+        const { persisted: floodPersisted } = await jobStore.mutateJob(
           env,
           job.id,
-          (cur) =>
-            cur
-              ? {
-                  ...cur,
-                  status: "waiting_flood",
-                  cursor,
-                  items,
-                  createdOnTelegram,
-                  packUrl,
-                  leaseOwner: undefined,
-                  leaseUntil: undefined,
-                  floodCount: cur.floodCount + 1,
-                  nextRunAt: Date.now() + waitSec * 1000,
-                  lastError: `FloodWait ${waitSec}s`,
-                }
-              : null,
+          (cur) => {
+            if (!cur || (cur.leaseOwner && cur.leaseOwner !== workerId)) return cur;
+            return {
+              ...cur,
+              status: "waiting_flood",
+              cursor,
+              items,
+              createdOnTelegram,
+              packUrl,
+              leaseOwner: undefined,
+              leaseUntil: undefined,
+              floodCount: cur.floodCount + 1,
+              nextRunAt: Date.now() + waitSec * 1000,
+              lastError: `FloodWait ${waitSec}s`,
+            };
+          },
           `chore(queue): floodwait job ${job.id} for ${waitSec}s`,
           fetchImpl
         );
-        summary.waitingFlood++;
+        if (floodPersisted) summary.waitingFlood++;
         continue;
       }
 
       const terminal = isPermanent || nextAttempts >= job.maxAttempts;
-      await jobStore.mutateJob(
+      const { persisted: errPersisted } = await jobStore.mutateJob(
         env,
         job.id,
-        (cur) =>
-          cur
-            ? {
-                ...cur,
-                status: terminal ? "failed" : "partial_retry",
-                cursor,
-                items,
-                createdOnTelegram,
-                attemptCount: nextAttempts,
-                leaseOwner: undefined,
-                leaseUntil: undefined,
-                nextRunAt: Date.now() + Math.min(300_000, 15_000 * 2 ** Math.min(4, nextAttempts)),
-                lastError: errMsg.slice(0, 240),
-              }
-            : null,
+        (cur) => {
+          if (!cur || (cur.leaseOwner && cur.leaseOwner !== workerId)) return cur;
+          return {
+            ...cur,
+            status: terminal ? "failed" : "partial_retry",
+            cursor,
+            items,
+            createdOnTelegram,
+            attemptCount: nextAttempts,
+            leaseOwner: undefined,
+            leaseUntil: undefined,
+            nextRunAt: Date.now() + Math.min(300_000, 15_000 * 2 ** Math.min(4, nextAttempts)),
+            lastError: errMsg.slice(0, 240),
+          };
+        },
         `chore(queue): ${terminal ? "fail" : "retry"} job ${job.id}`,
         fetchImpl
       );
 
-      if (terminal && !job.dmNotifiedAt) {
+      if (terminal && errPersisted && !job.dmNotifiedAt) {
         summary.failed++;
         await sendMessage(
           env.BOT_TOKEN,

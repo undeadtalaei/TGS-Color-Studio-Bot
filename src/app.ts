@@ -230,7 +230,7 @@ function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppE
     MINI_APP_DIRECT_URL: bindings.MINI_APP_DIRECT_URL || procEnv.MINI_APP_DIRECT_URL || "",
     PUBLIC_API_URL: bindings.PUBLIC_API_URL || procEnv.PUBLIC_API_URL || "",
     ALLOWED_ORIGINS: bindings.ALLOWED_ORIGINS || procEnv.ALLOWED_ORIGINS || DEFAULT_ORIGIN,
-    INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "86400",
+    INIT_DATA_MAX_AGE_SEC: bindings.INIT_DATA_MAX_AGE_SEC || procEnv.INIT_DATA_MAX_AGE_SEC || "3600",
     ADMIN_IDS: bindings.ADMIN_IDS || procEnv.ADMIN_IDS || "",
     GITHUB_TOKEN: bindings.GITHUB_TOKEN || procEnv.GITHUB_TOKEN || "",
     GITHUB_REPO: bindings.GITHUB_REPO || procEnv.GITHUB_REPO || "undeadtalaei/TGS-Color-Studio",
@@ -4425,7 +4425,10 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "BOT_TOKEN is not configured" }, 500);
     }
     const initDataRaw = extractInitDataFromHeader(c.req.header("Authorization"));
-    const maxAgeSec = Math.max(60, Number(env.INIT_DATA_MAX_AGE_SEC || "86400") || 86400);
+    const configuredMaxAge = Number(env.INIT_DATA_MAX_AGE_SEC || "3600");
+    const maxAgeSec = Number.isFinite(configuredMaxAge) && configuredMaxAge > 0
+      ? Math.min(3600, Math.max(60, configuredMaxAge))
+      : 3600;
     const verified = await verifyTelegramInitData(initDataRaw, env.BOT_TOKEN, { maxAgeSec });
     if (!verified) {
       return c.json({ ok: false, error: "Unauthorized: invalid or expired Telegram initData" }, 401);

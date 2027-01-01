@@ -21,11 +21,13 @@ describe("challenge round", () => {
       isGroupAdmin: async (_c: number, user: number) => user === 1,
       botUsername: async () => "testbot",
     } as unknown as ChallengeContext;
-    const tap = (data: string, user: number, chat = { id: -500, type: "supergroup" }) =>
-      handleChallengeCallback(ctx, { id: "c", data, from: { id: user, first_name: `u${user}` }, message: { message_id: 1, chat } as never });
+    const tap = (data: string, user: number, chat = { id: -500, type: "supergroup" }, messageId = 1) =>
+      handleChallengeCallback(ctx, { id: "c", data, from: { id: user, first_name: `u${user}` }, message: { message_id: messageId, chat } as never });
 
+    await updateRounds(ctx.env, ctx.fetchImpl, (r) => { delete r["-500"]; });
     await tap("cgd:10:k", 1);
-    for (const user of [2, 3, 4]) await tap("ce:500:sea", user, { id: user, type: "private" });
+    const roundId = await updateRounds(ctx.env, ctx.fetchImpl, (r) => r["-500"].id);
+    for (const user of [2, 3, 4]) await tap(`ce:500:${roundId}:sea`, user, { id: user, type: "private" });
     expect(await updateRounds(ctx.env, ctx.fetchImpl, (r) => r["-500"].entries.length)).toBe(3);
 
     const end = await updateRounds(ctx.env, ctx.fetchImpl, (r) => (r["-500"].endsAt = 0));
@@ -34,11 +36,31 @@ describe("challenge round", () => {
     await tickChallenges(ctx);
     expect(calls.filter((m) => m === "sendSticker")).toHaveLength(3);
 
-    await tap("cv:1", 2);
-    await tap("cv:1", 4);
-    await tap("cv:1", 3); // own work: ignored
-    await tap("cg:end", 1);
+    const voteMessageId = await updateRounds(ctx.env, ctx.fetchImpl, (r) => r["-500"].voteMessageId!);
+    const cardId = await updateRounds(ctx.env, ctx.fetchImpl, (r) => r["-500"].cardId!);
+    await tap(`cv:${roundId}:1`, 2, { id: -500, type: "supergroup" }, voteMessageId);
+    await tap(`cv:${roundId}:0`, 2, { id: -500, type: "supergroup" }, voteMessageId); // a second vote is rejected
+    await tap(`cv:${roundId}:1`, 4, { id: -500, type: "supergroup" }, voteMessageId);
+    await tap(`cv:${roundId}:1`, 3, { id: -500, type: "supergroup" }, voteMessageId); // own work: ignored
+    expect(await updateRounds(ctx.env, ctx.fetchImpl, (r) => r["-500"].votes["2"])).toBe(1);
+    await tap(`cg:${roundId}:end`, 1, { id: -500, type: "supergroup" }, cardId);
     expect(calls.filter((m) => m === "deleteMessage")).toHaveLength(2);
     expect(await updateGame(ctx.env, ctx.fetchImpl, (d) => d.players["3"]?.points, false)).toBe(100);
+
+    // Old vote controls must not affect a later round in the same group.
+    await tap("cgd:10:k", 1);
+    const nextRoundId = await updateRounds(ctx.env, ctx.fetchImpl, (r) => {
+      const next = r["-500"];
+      next.phase = "voting";
+      next.voteMessageId = 777;
+      next.entries = [
+        { userId: 2, name: "u2", themeId: "sea" },
+        { userId: 4, name: "u4", themeId: "sea" },
+      ];
+      return next.id;
+    });
+    expect(nextRoundId).not.toBe(roundId);
+    await tap(`cv:${roundId}:0`, 3, { id: -500, type: "supergroup" }, 777);
+    expect(await updateRounds(ctx.env, ctx.fetchImpl, (r) => Object.keys(r["-500"].votes).length)).toBe(0);
   });
 });

@@ -30,6 +30,7 @@ export type PackJob = {
   style?: FxStyle;
   skipped: number;
   nextAt: number;
+  leaseOwner?: string;
   leaseUntil: number;
 };
 type Jobs = Record<string, PackJob>; // user id -> job
@@ -132,7 +133,7 @@ async function work(deps: Deps, job: PackJob, deadline: number): Promise<boolean
   const progress = () => report(deps, job, `📦 ${made} از ${stickers.length - job.skipped} استیکر آماده شد… خودم ادامه می‌دم.`, true);
 
   try {
-    while (made + job.skipped < stickers.length && Date.now() < deadline) {
+    while (made + job.skipped < stickers.length && Date.now() < deadline && (!job.leaseUntil || job.leaseUntil > Date.now() + 2000)) {
       if (!made) {
         const items = [];
         const batch = stickers.slice(job.skipped, job.skipped + FIRST_BATCH).length;
@@ -215,9 +216,11 @@ export async function runPackTick(deps: Deps): Promise<{ pending: boolean }> {
     return { pending: true };
   }
   if (wait > 0) await sleep(wait);
+  const workerId = `pk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const job = await updateJobs(env, fetchImpl, (jobs) => {
     const found = jobs[next.id];
     if (!found || found.leaseUntil >= Date.now()) return null;
+    found.leaseOwner = workerId;
     found.leaseUntil = Date.now() + 65_000;
     return { ...found };
   });
@@ -227,8 +230,11 @@ export async function runPackTick(deps: Deps): Promise<{ pending: boolean }> {
     done = await work(deps, job, Date.now() + Math.max(5000, WORK_MS - Math.max(0, wait)));
   } finally {
     await updateJobs(env, fetchImpl, (jobs) => {
+      const current = jobs[next.id];
+      if (!current) return;
+      if (current.leaseOwner && current.leaseOwner !== workerId) return;
       if (done) delete jobs[next.id];
-      else if (jobs[next.id]) jobs[next.id] = { ...job, leaseUntil: 0 };
+      else jobs[next.id] = { ...job, leaseOwner: undefined, leaseUntil: 0 };
     });
   }
   return { pending: await updateJobs(env, fetchImpl, (jobs) => Object.keys(jobs).length > 0, false) };

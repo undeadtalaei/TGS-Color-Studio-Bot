@@ -64,6 +64,34 @@ describe("Telegram Mini App initData HMAC-SHA256 auth", () => {
     expect(await verifyTelegramInitData(raw, "999:WRONG_TOKEN", { nowSec: now + 5 })).toBeNull();
     expect(await verifyTelegramInitData(raw, TEST_TOKEN, { maxAgeSec: 60, nowSec: now + 120 })).toBeNull();
   });
+
+  it("rejects Telegram webhook updates when the webhook secret is not configured", async () => {
+    const app = createApp();
+    const response = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ update_id: 1 }) },
+      { ...TEST_ENV, WEBHOOK_SECRET: "" }
+    );
+    expect(response.status).toBe(503);
+  });
+
+  it("caps API initData lifetime at one hour even when the environment requests 24 hours", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const stale = await signInitDataForTest(
+      {
+        auth_date: String(now - 2 * 60 * 60),
+        user: JSON.stringify({ id: 42, first_name: "Test" }),
+      },
+      TEST_TOKEN
+    );
+    const app = createApp();
+    const response = await app.request(
+      "https://api.tgsstudio.local/api/admin/status",
+      { headers: { Authorization: `tma ${stale}` } },
+      { ...TEST_ENV, INIT_DATA_MAX_AGE_SEC: "86400" }
+    );
+    expect(response.status).toBe(401);
+  });
 });
 
 describe("Sticker pack utilities", () => {
@@ -839,6 +867,12 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
     const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
+      if (url.includes("api.github.com/repos/") && url.includes("assets/group-settings.json")) {
+        return Response.json({
+          sha: "group-store-sha",
+          content: btoa(JSON.stringify({ version: 1, updatedAt: Date.now(), groups: {} })),
+        });
+      }
       const method = url.split("/").pop() || "";
       const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
       calls.push({ method, body });
@@ -901,6 +935,12 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
 
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
+      if (url.includes("api.github.com/repos/") && url.includes("assets/group-settings.json")) {
+        return Response.json({
+          sha: "group-store-sha",
+          content: btoa(JSON.stringify({ version: 1, updatedAt: Date.now(), groups: {} })),
+        });
+      }
       if (url.includes("/getFile")) {
         return new Response(JSON.stringify({ ok: true, result: { file_id: "grp_stk", file_path: "stickers/g.tgs" } }), { status: 200 });
       }
@@ -2071,14 +2111,14 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
     };
 
     const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
-    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot", WEBHOOK_SECRET: "test-webhook-secret" };
 
     // 1) /ai on known HotCherry sticker -> shows all 12 pure theme buttons without "گیلاس" or "اردک" prefix
     const rMenu = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9001,
           message: {
@@ -2109,7 +2149,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9002,
           message: {
@@ -2139,7 +2179,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9003,
           message: {
@@ -2236,14 +2276,14 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
     };
 
     const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
-    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot", WEBHOOK_SECRET: "test-webhook-secret" };
 
     // 1) Admin runs /ai on unknown GreenFrogPack -> gets ai:learn button
     const rUnk = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9101,
           message: {
@@ -2272,7 +2312,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9102,
           callback_query: {
@@ -2293,7 +2333,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9103,
           callback_query: {
@@ -2315,7 +2355,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9104,
           callback_query: {

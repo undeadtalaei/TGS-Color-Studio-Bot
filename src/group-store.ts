@@ -109,42 +109,39 @@ export class GroupSettingsManager {
           this.lastSha = null;
           return { store: empty, sha: null };
         }
-        if (res.ok) {
-          const data = (await res.json().catch(() => null)) as { content?: string; sha?: string } | null;
-          if (data && typeof data.content === "string") {
-            const parsed = JSON.parse(fromBase64Utf8(data.content));
-            const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
-            this.cache = normalized;
-            this.cacheLoadedAt = now;
-            this.lastSha = data.sha || null;
-            // One-time migration of a file that is still readable by anyone.
-            if (!isSealed(parsed) && data.sha && Object.keys(normalized.groups).length > 0) {
-              await this.writeStore(env, fetchImpl, normalized, data.sha, "chore(groups): encrypt group data").catch(() => false);
-            }
-            return { store: normalized, sha: this.lastSha };
-          }
+        if (!res.ok) throw new Error(`Group store read failed (HTTP ${res.status})`);
+        const data = (await res.json()) as { content?: string; sha?: string };
+        if (typeof data.content !== "string") throw new Error("Group store response did not include content");
+        const parsed = JSON.parse(fromBase64Utf8(data.content));
+        const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
+        this.cache = normalized;
+        this.cacheLoadedAt = now;
+        this.lastSha = data.sha || null;
+        // One-time migration of a file that is still readable by anyone.
+        if (!isSealed(parsed) && data.sha && Object.keys(normalized.groups).length > 0) {
+          await this.writeStore(env, fetchImpl, normalized, data.sha, "chore(groups): encrypt group data").catch(() => false);
         }
-      } else {
-        const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${GROUP_STORE_PATH}?t=${Math.floor(now / 15000)}`;
-        const res = await fetchImpl(rawUrl, { method: "GET", signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS) });
-        if (res.ok) {
-          const parsed = await res.json().catch(() => null);
-          if (parsed && typeof parsed === "object" && ("groups" in parsed || isSealed(parsed))) {
-            const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
-            this.cache = normalized;
-            this.cacheLoadedAt = now;
-            return { store: normalized, sha: null };
-          }
-        }
+        return { store: normalized, sha: this.lastSha };
       }
-    } catch {
-      // Non-fatal fallback to in-memory cache / defaults
-    }
 
-    const fallback = this.cache || normalizeStore(null);
-    this.cache = fallback;
-    this.cacheLoadedAt = now;
-    return { store: fallback, sha: this.lastSha };
+      const rawUrl = `${GH_RAW_BASE}/${repo}/${encodeURIComponent(branch)}/${GROUP_STORE_PATH}?t=${Math.floor(now / 15000)}`;
+      const res = await fetchImpl(rawUrl, { method: "GET", signal: withTimeoutSignal(GITHUB_STORE_TIMEOUT_MS) });
+      // Without a token, a 404 can mean a private/unreadable repository, not an empty settings file.
+      if (res.status === 404) throw new Error("Group store is not publicly readable and GITHUB_TOKEN is missing");
+      if (!res.ok) throw new Error(`Group store read failed (HTTP ${res.status})`);
+      const parsed = await res.json();
+      if (!parsed || typeof parsed !== "object" || !("groups" in parsed || isSealed(parsed))) {
+        throw new Error("Invalid group store payload");
+      }
+      const normalized = normalizeStore(await openJson(parsed, env.BOT_TOKEN));
+      this.cache = normalized;
+      this.cacheLoadedAt = now;
+      return { store: normalized, sha: null };
+    } catch (error) {
+      // A previously verified cache is safe to use; never replace an unreadable store with permissive defaults.
+      if (this.cache) return { store: this.cache, sha: this.lastSha };
+      throw new Error("Group settings unavailable; access is denied until settings can be verified", { cause: error });
+    }
   }
 
   private async writeStore(
@@ -185,7 +182,15 @@ export class GroupSettingsManager {
     title?: string,
     fetchImpl: FetchLike = fetch
   ): Promise<GroupSettings> {
-    const { store } = await this.fetchRemoteStore(env, fetchImpl, false);
+    let store: GroupSettingsStore;
+    try {
+      ({ store } = await this.fetchRemoteStore(env, fetchImpl, false));
+    } catch {
+      const cached = this.cache?.groups[String(chatId)];
+      if (cached) return title && !cached.title ? { ...cached, title } : cached;
+      // Unknown settings must not silently enable a group or unrestricted member access.
+      return { ...defaultGroupSettings(chatId, title), enabled: false, adminsOnly: true, aiAdminsOnly: true };
+    }
     const existing = store.groups[String(chatId)];
     if (!existing) return defaultGroupSettings(chatId, title);
     return title && !existing.title ? { ...existing, title } : existing;

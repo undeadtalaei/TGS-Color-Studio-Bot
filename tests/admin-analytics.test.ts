@@ -60,6 +60,25 @@ const jobs: PublishJob[] = [
     createdAt: now,
     updatedAt: now,
   },
+  {
+    id: "j3",
+    userId: 1003,
+    chatId: 1003,
+    title: "Private pack",
+    stickerType: "regular",
+    setName: "private_pack",
+    createdOnTelegram: false,
+    status: "queued",
+    cursor: 0,
+    total: 1,
+    items: [],
+    nextRunAt: now,
+    floodCount: 0,
+    attemptCount: 0,
+    maxAttempts: 5,
+    createdAt: now,
+    updatedAt: now,
+  },
 ];
 
 const report = buildAdminAnalyticsReport({
@@ -89,21 +108,35 @@ const report = buildAdminAnalyticsReport({
         chats: [-100555, -100777],
         owned: [],
       },
+      "1003": {
+        name: "Future timestamp",
+        points: 0,
+        streak: 0,
+        last: "2027-01-02T05:00:00.000Z",
+        counts: [0, 0, 0, 0],
+        best: 0,
+        bestName: "Future timestamp",
+        chats: [1003],
+        owned: [],
+      },
     },
   },
   jobs,
   learnedPacksCount: 12,
   knownPacksCount: 30,
   webhookActive: true,
+  webhookStatusKnown: true,
   cronConfigured: true,
   nowMs: now,
 });
 
-assert.equal(report.overview.totalUsers, 2);
+assert.equal(report.overview.totalUsers, 3);
 assert.equal(report.overview.active24h, 1);
 assert.equal(report.overview.active7d, 1); // the second player was last seen 12 days ago
-assert.equal(report.overview.totalGroups, 2);
+assert.equal(report.overview.totalGroups, 2); // private chats/jobs are not counted as groups
 assert.equal(report.queueHealth.totalFloods, 1);
+assert.equal(report.securityAndEnv.hasStoreSecret, true);
+assert.equal(report.securityAndEnv.webhookStatusKnown, true);
 assert.equal(report.queueHealth.stuckJobs.length, 1);
 
 const html = formatAdminSectionHtml(report, "overview");

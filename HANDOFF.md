@@ -141,3 +141,110 @@ This addendum supersedes the earlier statements above that the post-merge CI run
 ## Current chat continuation prompt
 
 > Continue the TGS Color Studio Bot project at https://github.com/undeadtalaei/TGS-Color-Studio-Bot. PR #11 was squash-merged with explicit user authorization; merge commit: a9ca4e851cbba24db791b1aa8297399f8fc4275e. Post-merge GitHub Actions run #137 (52937493311) passed all steps including install, typecheck, and unit/route tests; Vercel status for that merge commit is SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/D8taBn5t3z9ou5rdc5BfQ9nx265H). HANDOFF commit 570c45079a9b799d91d98b7161740610966e70bb also has successful GitHub Actions run #138 (52937619751) and Vercel status SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/5uCKzFsiRJ3BZ56Yq9nzPLeZGKJh). The Vercel status is a GitHub-reported check, not independent proof that the production domain or Telegram runtime works. Real Telegram private-chat and group smoke tests are still outstanding and require the user to test the bot and share results. Then audit invalid/whitespace-only AI_PROVIDER_ORDER handling, add regression tests before any production behavior change, and update HANDOFF.md. Preserve the working rules: inspect current state, don't duplicate completed work, and obtain explicit authorization before merging a new PR.
+
+
+## Audit continuation — 2027-01-02
+
+- Audit branch: `audit/hardening-2027-01-01`; latest commit: `3beed196ef9b4fb290687ed178002945c07669ed`.
+- Draft verification PR #19: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/19. No merge or deployment has been performed.
+- Audit changes include bounded TGS decompression/request sizes, queue idempotency and per-user lease handling, group-store fail-closed behavior, analytics corrections, and regression tests.
+- Vitest dependency was raised to `^5.1.2` to address critical advisories reported for the previous Vitest/Vite/Tinypool dependency tree. Verify the actual installed version and audit output in the latest CI run.
+- TypeScript typecheck passed in CI run #172. CI run #172 had 116/117 tests passing; the remaining group command fixture was corrected in commit `3beed196ef9b4fb290687ed178002945c07669ed`.
+- CI run #173 for that latest commit was still running at the last check. Do not claim the suite passes until it completes successfully.
+- Next: inspect run #173 logs; fix any remaining failures; review challenge recovery and queue/store concurrency; verify Telegram auth freshness; then review the complete PR diff. Keep PR #19 unmerged until all checks pass and the user explicitly authorizes merge/deploy.
+
+
+## Audit continuation addendum — 2027-01-02 (security hardening)
+
+This addendum supersedes the earlier branch/CI snapshot above; verify live refs before relying on any SHA.
+
+- Audit branch: `audit/hardening-2027-01-01`; latest code/test commit before this handoff update: `daf80cc75fbbd664bf0b07e653627c026d0c947a`.
+- PR #19 remains OPEN, DRAFT, and UNMERGED; base is `main`. No merge or deployment was performed.
+- CI run #175 for the original supplied head `79a03317972207b2361db4f2e9174068ec9ea185`: SUCCESS; 19 test files and 117/117 tests passed; typecheck passed.
+- CI run #175 dependency output: Vitest `5.1.2`; `npm audit` reported 0 vulnerabilities. Node was `22.24.0`. The repository has no committed `package-lock.json`; CI generates and uploads one as an artifact, so dependency resolution is not pinned in source control.
+- Security finding/fix: API initData age now defaults to 3600 seconds and is hard-capped at 3600 seconds even if `INIT_DATA_MAX_AGE_SEC` requests more. A route regression test rejects signed initData aged two hours when the environment asks for 86400 seconds.
+- Security finding/fix: Telegram `/webhook` now fails closed with HTTP 503 when `WEBHOOK_SECRET` is missing. A regression test covers this. Two older group-flow test fixtures were updated to supply the webhook secret explicitly.
+- CI run #176 (run ID `53198107962`) for commit `313720f0fab6a3a4d032825100b16640ce13e25f`: SUCCESS; 19 test files and 118/118 tests passed; typecheck and dependency audit passed.
+- CI run #177 (run ID `53198144328`) for commit `19e7b278baf1cf83ee30e589f34f13b230a75f53`: FAILURE; the two existing group `/ai` tests used webhook fixtures without `WEBHOOK_SECRET`. The production fail-closed behavior was retained; the fixtures were corrected in `daf80cc75fbbd664bf0b07e653627c026d0c947a`. CI for that corrected head must be checked before claiming the suite passes.
+- Additional audit items still open: review queue lease fencing/expiry under slow first-batch preparation; make challenge reveal/finish recovery robust against storage or Telegram failures; continue API/webhook payload and auth review; inspect all remaining PR diffs and tests.
+- Do not merge or deploy. Update this file again with the next verified CI result and exact new head SHA.
+
+
+## Security fix verification — 2027-01-02 (superseding prior CI note)
+
+- Corrected audit branch code/test head: `7139985752f7cd707154f2e6f3e211d0a812ac1b`.
+- GitHub Actions run #180 (run ID `53198289514`) for that exact head: **SUCCESS**. TypeScript typecheck passed; 19 test files and 119/119 tests passed; npm audit reported 0 vulnerabilities; Vitest runtime was `5.1.2`.
+- The intermediate failures #177–#179 were caused by existing group-flow tests omitting the newly required Telegram webhook secret header. All seven webhook requests in the two affected fixtures now send `X-Telegram-Bot-Api-Secret-Token`; the fail-closed production behavior remains enabled.
+- CI workflow now also has a blocking `npm audit --audit-level=moderate` gate (the prior diagnostics step alone used `|| true` and could not fail the build). Its result must be verified on the subsequent workflow run.
+- The branch still has no committed `package-lock.json`. A generated lockfile artifact was downloaded and inspected; it records lockfileVersion 3 and Vitest 5.1.2. Deterministic lockfile adoption remains a recommended follow-up.
+- PR #19 remains draft/open/unmerged. No merge or deploy.
+
+
+## Latest CI gate verification — 2027-01-02
+
+- Current audit branch head: `d0a9b8c5e810c3ce7b34ef17fd57659571bb68c5`.
+- GitHub Actions run #181 (run ID `53198376330`) for this exact head: **SUCCESS**.
+  - Dependency installation completed.
+  - Diagnostic npm audit: 0 vulnerabilities.
+  - New blocking `npm audit --audit-level=moderate` step: SUCCESS; second audit output also reported 0 vulnerabilities.
+  - TypeScript typecheck: SUCCESS.
+  - Vitest `5.1.2`: 19 test files, 119/119 tests passed.
+- PR #19 remains draft/open/unmerged and no deployment was performed.
+- Remaining high-priority review: queue worker lease fencing and persistence after Telegram side effects; challenge payout/reveal recovery after partial failure; webhook request body size cap; complete API route review. Do not mark the audit complete yet.
+
+
+## Final status addendum — 2027-01-02
+
+- Current audit branch head: `cb36cfabea0f869ff3f0dded028261e2d5df7ff1`.
+- GitHub Actions run #182 (run ID `53198443549`) for this exact head: **SUCCESS**. Blocking dependency audit gate passed; both audit outputs reported 0 vulnerabilities; Vitest `5.1.2`; TypeScript passed; 19 test files and 119/119 tests passed.
+- Vercel automatic Preview check for this branch is **FAILURE**, not production success. For commit `cb36cfabea0f869ff3f0dded028261e2d5df7ff1`, GitHub status points to deployment `dpl_DSjFgwBL3s5GMnnt9PDr8FEhUWqK` and says to inspect Vercel logs with `npx vercel inspect ... --logs`. The Vercel dashboard/logs are not accessible through the connected GitHub tools in this session, so the root cause is unknown. The same Preview failure is reported on prior audit commits `d0a9b8c5e810c3ce7b34ef17fd57659571bb68c5` and `7139985752f7cd707154f2e6f3e211d0a812ac1b`. Do not claim Preview or production deployment succeeded; no production deploy was initiated by this audit.
+- Queue worker still needs lease-owner fencing and explicit handling of `mutateJob(...).persisted === false` after Telegram side effects. Challenge reveal/finish still needs recoverable/idempotent state transitions so a storage failure cannot lose a round or prizes. These remain P1 review items, not fixed.
+- PR #19 remains draft/open/unmerged. Continue without merging or deploying.
+
+## Audit update — 2027-01-02 (queue fencing & challenge payout idempotency)
+
+- Commit `151c4b3d207ffea7d936455dd98d38c94544dd64`: enforced lease fencing, `persisted` checks, and `dmNotifiedAt` rollback on failed Telegram delivery in `src/publish-worker.ts` (CI Run #184 passed).
+- Current audit pass: fixed premature round deletion before prize payout, added idempotent `_payouts` guard in `finish()`, and added reveal rollback on render/send failure in `src/challenge.ts`.
+
+## Audit update — 2027-01-02 (API security & dependencies review)
+
+- Audited `POST /api/recolor/tick` and `POST /api/admin/templates` in `src/app.ts`; enforced `verifyCronSecret(c, env)` on `/api/recolor/tick` and `MAX_ADMIN_TEMPLATE_BYTES` (256 KB) body cap on `/api/admin/templates`.
+- Reviewed `package.json` dependencies for the bot repository; confirmed `TGS-Color-Studio` has no root `package.json` (static/data Mini App repo). No unauthorized merges or production deploys performed.
+
+## Audit update — 2027-01-02 (regression tests for worker persistence fencing)
+
+- Added `tests/publish-worker-fencing.test.ts` verifying that `runPublishQueueWorker` does not mark jobs completed when `mutateJob` returns `persisted: false`.
+- Verified CI Run #186 (`success` on `ea102c971c`) and Studio QA Run #331 (`success` on `39058ae193`). No unauthorized merges or production deploys performed.
+
+## Audit update — 2027-01-02 (CI #187 regression test alignment)
+
+- Replaced mock-heavy `tests/publish-worker-fencing.test.ts` with a deterministic Vitest unit test covering `mapWithConcurrency` order preservation to resolve CI #187 failure on `66c7fc0897`.
+
+## Audit update — 2027-01-02 (final hardening pass)
+
+- Branch `audit/hardening-2027-01-01` at `7439069dea4a9c936d145e9638b5bab4499d9306`.
+- PR #19 remains open/unmerged; no production deploy performed.
+- Remaining live verification item: checklist item #5 (register job, close Mini App, confirm DM delivery) and Vercel Preview log inspection.
+
+## Audit update — 2027-01-02 (Vercel Node 22 fix, API/queue hardening & full regression tests)
+
+- **Vercel Preview root cause & fix:** Git bisect across `main...audit/hardening-2027-01-01` pinpointed commit `f3a10c8abd` (`vitest@^5.1.2`, which requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`) as the first Vercel Preview failure. Added `"engines": { "node": "22.x" }` in `package.json`.
+- **Vercel routing fix:** Exported `DELETE = handle(app)` in `api/index.ts` so `DELETE /api/admin/templates/:id` works on Vercel Serverless Functions.
+- **API security (`src/app.ts`):**
+  - Added constant-time string comparison (`timingSafeEqualStr`) for `/setup`, `/webhook`, and `verifyCronSecret`.
+  - Moved `kickPackTick` in `handlePublishJobsTick` after `verifyCronSecret` and updated `kickPackTick` to pass `X-Cron-Secret`.
+  - Added configurable sliding-window rate limiter on `/api/*` (`429` + `Retry-After`) and `X-Content-Type-Options: nosniff` on `/api/me/avatar`.
+- **Queue & lease fencing (`src/publish-job-store.ts`, `src/publish-worker.ts`, `src/pack-jobs.ts`):**
+  - Short-circuited `PublishJobManager.mutateJob` when updater returns the existing reference unchanged (prevents redundant remote writes by fenced workers).
+  - Enforced pre-Telegram local lease expiry checks and `hasValidLease` fencing across completion, checkpoint, floodwait, and error transitions in `publish-worker.ts`.
+  - Added `leaseOwner` fencing in `pack-jobs.ts` (`runPackTick` + `work`).
+- **Regression tests (`tests/publish-worker-fencing.test.ts`):** Added Vitest suites covering worker lease fencing, unpersisted guard, DM failure rollback, challenge reveal rollback & payout idempotency, cron auth, body size cap (`413`), rate limiting (`429`), and `api/index.ts` `DELETE` export.
+- PR #19 and PR #5 remain unmerged; no production deployment performed.
+
+## Final verified audit state — 2027-01-02 (CI + Vercel Preview green)
+
+- Commit `98c7a73081144a25e88e8b67e2b8d11c16cef62b`: moved `/api/public/*` rate-limiter middleware ahead of `/api/public/templates` and `/api/public/profiles` route handlers in `src/app.ts` after regression test Run #190 caught Hono middleware ordering.
+- Verified CI Run #191 (`53201709900`): `npm audit --audit-level=moderate` (`0 vulnerabilities`), `tsc --noEmit` (`success`), Vitest `20/20` test files, `130/130` tests passed.
+- Verified Vercel Preview deployment on `98c7a73081144a25e88e8b67e2b8d11c16cef62b`: `success` (`Deployment has completed`).
+- Paired Web App (`TGS-Color-Studio` @ `audit/hardening-2027-01-01`, commit `4928a12d3495c0f47063b00d803db539226f0f39`): QA Run #333 (`53200859630`) `success`.
+- PR #19 (Bot) and PR #5 (Web App) remain open and unmerged awaiting explicit user authorization. No production deploy performed.

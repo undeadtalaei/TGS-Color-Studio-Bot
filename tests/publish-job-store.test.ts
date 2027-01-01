@@ -52,9 +52,11 @@ function createRemoteStore() {
   const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { sha?: string; content: string };
-      if (body.sha !== sha) return new Response("sha conflict", { status: 409 });
       const sealed = JSON.parse(fromBase64Utf8(body.content));
-      store = await openJson(sealed, env.BOT_TOKEN) as Store;
+      const nextStore = await openJson(sealed, env.BOT_TOKEN) as Store;
+      // Check the SHA after the async decrypt to model GitHub's atomic compare-and-swap.
+      if (body.sha !== sha) return new Response("sha conflict", { status: 409 });
+      store = nextStore;
       sha = `sha-${++revision}`;
       return Response.json({ content: { sha } });
     }

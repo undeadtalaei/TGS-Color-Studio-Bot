@@ -135,6 +135,36 @@ function lottieColorArrayToHex(arr: unknown): string | null {
   return rgbToHex(r * scale, g * scale, b * scale);
 }
 
+const MAX_TGS_JSON_BYTES = 8 * 1024 * 1024;
+
+/** Reads decompressed data with a hard cap to prevent gzip bombs exhausting worker memory. */
+async function readStreamBytesLimited(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("TGS expands beyond the 8 MB safety limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export async function decompressTgsToLottie(bytes: Uint8Array): Promise<Record<string, unknown>> {
   const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
   let jsonText: string;
@@ -145,8 +175,11 @@ export async function decompressTgsToLottie(bytes: Uint8Array): Promise<Record<s
     }
     const ds = new DecompressionStream("gzip");
     const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(ds);
-    jsonText = await new Response(stream).text();
+    jsonText = new TextDecoder().decode(await readStreamBytesLimited(stream, MAX_TGS_JSON_BYTES));
   } else {
+    if (bytes.byteLength > MAX_TGS_JSON_BYTES) {
+      throw new Error("TGS JSON exceeds the 8 MB safety limit");
+    }
     jsonText = new TextDecoder().decode(bytes);
   }
 

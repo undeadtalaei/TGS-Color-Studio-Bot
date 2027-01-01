@@ -845,12 +845,6 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
           content: btoa(JSON.stringify({ version: 1, updatedAt: Date.now(), groups: {} })),
         });
       }
-      if (url.includes("api.github.com/repos/") && url.includes("assets/group-settings.json")) {
-        return Response.json({
-          sha: "group-store-sha",
-          content: btoa(JSON.stringify({ version: 1, updatedAt: Date.now(), groups: {} })),
-        });
-      }
       const method = url.split("/").pop() || "";
       const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
       calls.push({ method, body });
@@ -913,6 +907,12 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
 
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
+      if (url.includes("api.github.com/repos/") && url.includes("assets/group-settings.json")) {
+        return Response.json({
+          sha: "group-store-sha",
+          content: btoa(JSON.stringify({ version: 1, updatedAt: Date.now(), groups: {} })),
+        });
+      }
       if (url.includes("/getFile")) {
         return new Response(JSON.stringify({ ok: true, result: { file_id: "grp_stk", file_path: "stickers/g.tgs" } }), { status: 200 });
       }

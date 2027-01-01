@@ -60,7 +60,7 @@ function compOffsets(root: any): Map<unknown, number> {
  */
 export type VibePalette = { name: string; body: string; outline: string; accent: string; light: string };
 
-export type FxStyle = { disco?: boolean; pulse?: boolean; lite?: boolean; palette?: VibePalette };
+export type FxStyle = { swing?: boolean; disco?: boolean; pulse?: boolean; lite?: boolean; palette?: VibePalette };
 
 export function makeRainbowLottie(
   lottie: unknown,
@@ -118,7 +118,7 @@ export function makeRainbowLottie(
   const cycle = (k: unknown[], recolor: (value: number[], t: number) => number[]) => {
     const animated = typeof k[0] === "object";
     const source = animated ? (k as Array<{ t: number; s?: number[]; e?: number[]; h?: number }>) : [];
-    if (style.palette) {
+    if (style.palette && !style.pulse && !style.swing && !style.disco) {
       if (!animated) return recolor(k as number[], 0) as unknown[];
       return source.map((f) => ({
         ...f,
@@ -168,7 +168,17 @@ export function makeRainbowLottie(
     const part = findPart(rgb);
     const outline = Boolean(part?.isOutline) || (isStroke && part?.role !== "body");
     const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;
-    if (style.palette) return fromPalette(rgb, part?.role, outline);
+    if (style.palette) {
+      const color = fromPalette(rgb, part?.role, outline);
+      const phase = (t + offset - start) / span;
+      if (style.pulse) {
+        const glow = 0.4 * Math.sin(Math.PI * phase) ** 2;
+        return color.map((v) => Math.round((v + (1 - v) * glow) * 1000) / 1000);
+      }
+      if (style.swing) return rotate(color, 40 * Math.sin(2 * Math.PI * phase));
+      if (style.disco) return rotate(color, Math.floor(phase * 6) * 60);
+      return color;
+    }
     if (style.pulse) {
       // A soft breathing glow: the original color swells towards white and back.
       const glow = 0.45 * Math.sin((Math.PI * (t + offset - start)) / span) ** 2;

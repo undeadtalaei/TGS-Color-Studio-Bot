@@ -2,7 +2,7 @@
 import { sourceLink } from "./card-source.js";
 import { ChallengeStore } from "./challenge-store.js";
 import { updateJobs } from "./pack-jobs.js";
-import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type VibePalette } from "./fx.js";
+import { FX_PRESETS, askVibePalettes, makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "./tgs-analyzer.js";
 import {
   answerCallbackQuery,
@@ -132,7 +132,7 @@ function packMenu(key: string): TelegramInlineKeyboardMarkup {
 }
 
 /** Queues a whole-pack recolor; the tick endpoint does the work and resumes after flood timers. */
-async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: VibePalette) {
+export async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number | undefined, userId: number, source: Source, palette: { name: string }, style?: FxStyle) {
   const { env, fetchImpl } = ctx;
   const say = (text: string) => sendMessage(env.BOT_TOKEN, chatId, text, undefined, fetchImpl, { messageThreadId: threadId });
   if (!source.setName) return void (await say("⚠️ این استیکر جزو هیچ پکی نیست."));
@@ -152,7 +152,7 @@ async function recolorPack(ctx: ExtrasContext, chatId: number, threadId: number 
     source: source.setName,
     name: buildUniqueSetName(userId, set.name, await ctx.botUsername()),
     title: `${palette.name} • ${set.title}`.slice(0, 64),
-    palette,
+    ...(style ? { style } : { palette: palette as VibePalette }),
     skipped: 0,
     nextAt: 0,
     leaseUntil: 0,

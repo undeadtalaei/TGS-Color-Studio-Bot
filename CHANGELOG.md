@@ -1,5 +1,8 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
+## Theme collection (src/themes.ts)
+- "Effects" are now "themes": 200 in total, 4 free, the rest unlocked by /spin and level-ups. Buttons th/tu/tp. Old fx/preview/pack preset buttons open the collection. "تم هوشمند" is the only AI-analyzed entry.
+
 ## Color workshop game (src/game.ts)
 - /spin (once a day, 4 rarities, streaks), /me, group /top, ranks; scores in encrypted assets/game.json. Button: sp:<originKey>.
 

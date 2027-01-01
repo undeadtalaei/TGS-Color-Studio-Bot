@@ -2,7 +2,7 @@
  * Whole-pack recolor as a resumable job. Telegram limits how fast stickers can be added,
  * so the job waits out each flood timer and carries on by itself until the pack is complete.
  */
-import { makeRainbowLottie, type VibePalette } from "./fx.js";
+import { makeRainbowLottie, type FxStyle, type VibePalette } from "./fx.js";
 import { openJson, sealJson } from "./private-store.js";
 import { compressLottieToTgs, decompressTgsToLottie } from "./tgs-analyzer.js";
 import {
@@ -26,7 +26,8 @@ export type PackJob = {
   source: string;
   name: string;
   title: string;
-  palette: VibePalette;
+  palette?: VibePalette;
+  style?: FxStyle;
   skipped: number;
   nextAt: number;
   leaseUntil: number;
@@ -122,7 +123,9 @@ async function work(deps: Deps, job: PackJob, deadline: number): Promise<boolean
     const res = await fetchTelegramFileStream(env.BOT_TOKEN, meta.file_path || "", fetchImpl);
     if (!res.ok) throw new Error("download failed");
     const lottie = decompressTgsToLottie(new Uint8Array(await res.arrayBuffer()));
-    const bytes = await compressLottieToTgs(makeRainbowLottie(await lottie, parts, { palette: job.palette }).lottie);
+    const style = job.style || { palette: job.palette };
+    let bytes = await compressLottieToTgs(makeRainbowLottie(await lottie, parts, style).lottie);
+    if (bytes.byteLength > 64 * 1024) bytes = await compressLottieToTgs(makeRainbowLottie(await lottie, parts, { ...style, lite: true }).lottie);
     if (bytes.byteLength > 64 * 1024) throw new Error("too large");
     return { bytes, fileName: `s${index}.tgs`, emoji: sticker.emoji || "✨" };
   };

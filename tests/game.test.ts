@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { handleGameMessage, rankOf, rollRarity, spin, updateGame } from "../src/game.js";
+import { handleGameCallback, handleGameMessage, rankOf, rollRarity, spin, updateGame } from "../src/game.js";
 import type { ExtrasContext } from "../src/extras.js";
 import { compressLottieToTgs } from "../src/tgs-analyzer.js";
 
@@ -42,5 +42,19 @@ describe("color workshop", () => {
   it("ignores other commands", async () => {
     const { ctx } = await setup();
     expect(await handleGameMessage(ctx, { message_id: 1, chat, from: { id: 1 }, text: "/menu" } as never)).toBeNull();
+  });
+});
+
+describe("theme buttons", () => {
+  const tap = (data: string) => ({ id: "c", data, from: { id: 77 }, message: { message_id: 3, chat } as never });
+
+  it("applies free themes, refuses locked ones and opens the list from old effect buttons", async () => {
+    const { ctx, sent } = await setup();
+    ctx.sourceFor = () => ({ fileId: "f" });
+    expect((await handleGameCallback(ctx, tap("tu:k:t50")))?.handled).toBe("theme_locked");
+    expect(sent).not.toContain("sendSticker");
+    expect((await handleGameCallback(ctx, tap("tu:k:sea")))?.handled).toBe("theme_applied");
+    expect(sent).toContain("sendSticker");
+    expect((await handleGameCallback(ctx, tap("fxr:k:neon")))?.handled).toBe("themes_list");
   });
 });

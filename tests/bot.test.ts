@@ -1646,7 +1646,7 @@ describe("Pack-Exclusive Specialized Templates Generator (v2.4.0)", () => {
       },
     });
     const flatBtns = lastPackKeyboard.flat();
-    expect(flatBtns.some((b) => String(b.callback_data || "").startsWith("rc:tpl:"))).toBe(true);
+    expect(flatBtns.some((b) => String(b.callback_data || "").startsWith("rc:tpl:"))).toBe(false); // old quick themes were replaced by the collection
     expect(flatBtns.some((b) => b.callback_data === "rc:obsidian")).toBe(false);
   });
 });

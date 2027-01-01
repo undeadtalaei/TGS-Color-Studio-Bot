@@ -48,11 +48,11 @@ export function btnGlass(
 }
 
 export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "themes", description: "🎨 تم‌های من (ریپلای)" },
   { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
   { command: "me", description: "🎴 کارت و امتیاز من" },
   { command: "start", description: "شروع" },
   { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
-  { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "studio", description: "تم‌های من" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
@@ -60,7 +60,6 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "mypack", description: "لینک پک استیکر شخصی" },
   { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "help", description: "راهنما" },
-  { command: "preview", description: "چند تم کنار هم (ریپلای)" },
   { command: "recolorpack", description: "رنگ کردن کل پک (ریپلای)" },
 ];
 
@@ -72,11 +71,11 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "themes", description: "🎨 تم‌های من (ریپلای)" },
   { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
   { command: "me", description: "🎴 کارت و امتیاز من" },
   { command: "top", description: "🏆 جدول گروه" },
   { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
-  { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
   { command: "delete", description: "حذف استیکر از پک شخصی (ریپلای)" },
@@ -84,7 +83,6 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "packcount", description: "تعداد استیکرهای پک شخصی" },
   { command: "gsettings", description: "تنظیمات گروه (ادمین)" },
   { command: "help", description: "راهنما" },
-  { command: "preview", description: "چند تم کنار هم (ریپلای)" },
   { command: "recolorpack", description: "رنگ کردن کل پک (ریپلای)" },
   { command: "challenge", description: "چالش رنگ روزانه" },
 ];
@@ -341,7 +339,7 @@ export function buildHelpScreen(launchUrl: string): {
     "",
     "🎰 <code>/spin</code> شانس روزانه • <code>/me</code> کارت من",
     "۱. استیکر متحرک بفرست.",
-    "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
+    "۲. روی آن ریپلای کن: <code>/ai</code> برای تم هوشمند، <code>/themes</code> برای تم‌ها.",
     "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
     "۴. روی هر استیکری ریپلای کن و <code>/save</code> بزن تا به پک شخصی‌ات اضافه شود.",
     "۵. برای حذف استیکر از پک، روی آن ریپلای کن و <code>/delete</code> بزن." ,
@@ -561,10 +559,7 @@ export function buildAiKnownPackPickerScreen(params: {
     btnSuccess("🎲 تصادفی هماهنگ", { callback_data: `ai:rnd:${params.originKey}`.slice(0, 64) }),
     btnPrimary("🎨 استودیو", studioAction(params.studioUrl, params.isGroup)),
   ]);
-  rows.push([
-    btnGlass("🎇 افکت‌ها", { callback_data: `fx:${params.originKey}`.slice(0, 64) }),
-    btnGlass("📦 کل پک", { callback_data: `pk:${params.originKey}:menu`.slice(0, 64) }),
-  ]);
+  rows.push([btnGlass("🎨 تم‌های من", { callback_data: `th:${params.originKey}:0:s`.slice(0, 64) })]);
   if (params.isGroup) {
     rows.push([btnGlass("✖️ بستن", { callback_data: "nav:close" })]);
   }
@@ -632,21 +627,11 @@ export function buildStickerActionKeyboard(params: {
   const key = params.originKey;
   const cb = (value: string) => ({ callback_data: value.slice(0, 64) });
 
-  // The same four actions for every sticker, most used first.
-  if (params.hasInstantRecolor) {
-    const random = btnSuccess("🎲 رنگ تصادفی", cb(key ? `rc:orig:${key}:random` : "rc:random"));
-    if (key) {
-      rows.push([random, btnSuccess("🎨 تم‌ها", cb(`ai:menu:${key}`))]);
-      rows.push([btnPrimary("🎰 شانس امروز", cb(`sp:${key}`))]);
-      rows.push([btnGlass("🎇 افکت‌ها", cb(`fx:${key}`)), btnGlass("📦 رنگ کل پک", cb(`pk:${key}:menu`))]);
-    } else {
-      rows.push([random]);
-    }
-  }
-  // A pack with its own themes also offers its three best right away.
-  const own = (params.packQuickButtons || []).slice(0, 3);
-  if (params.hasInstantRecolor && own.length) {
-    rows.push(own.map((b) => btnGlass(b.label, { callback_data: b.callbackData })));
+  if (params.hasInstantRecolor && key) {
+    rows.push([btnSuccess("🎨 تم‌ها", cb(`th:${key}:0:s`)), btnSuccess("🧠 تم هوشمند", cb(`ai:menu:${key}`))]);
+    rows.push([btnPrimary("🎰 شانس امروز", cb(`sp:${key}`)), btnGlass("📦 کل پک", cb(`th:${key}:0:p`))]);
+  } else if (params.hasInstantRecolor) {
+    rows.push([btnSuccess("🎲 رنگ تصادفی", cb("rc:random"))]);
   }
   rows.push([btnPrimary(params.primaryLabel, { web_app: { url: params.primaryUrl } })]);
 
@@ -671,8 +656,8 @@ export function buildRecoloredStickerKeyboard(
   const cb = (value: string) => ({ callback_data: value.slice(0, 64) });
   return {
     inline_keyboard: [
-      [btnSuccess("🎲 رنگ دیگه", { callback_data: randCb }), btnGlass("🎨 تم‌ها", cb(`ai:menu:${originKey}`))],
-      [btnGlass("🎇 افکت‌ها", cb(`fx:${originKey}`)), btnGlass("🔍 قبل / بعد", cb(`ws:compare:${originKey}`))],
+      [btnSuccess("🎨 تم‌ها", cb(`th:${originKey}:0:s`)), btnSuccess("🧠 تم هوشمند", cb(`ai:menu:${originKey}`))],
+      [btnPrimary("🎰 شانس", cb(`sp:${originKey}`)), btnGlass("🔍 قبل / بعد", cb(`ws:compare:${originKey}`))],
       [studio, btnGlass("🚩 گزارش", cb(`rep:${originKey}`))],
     ],
   };
@@ -685,7 +670,7 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
   const text = [
     "✨ <b>TGS Color Studio</b> آماده است",
     "",
-    "روی یک استیکر متحرک ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
+    "روی یک استیکر متحرک ریپلای کن: <code>/ai</code> برای تم هوشمند، <code>/themes</code> برای تم‌ها.",
   ].join("\n");
 
   return {
@@ -710,13 +695,13 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "❓ <b>راهنمای گروه</b>",
     "",
     "• <code>/spin</code> شانس روزانه • <code>/me</code> • <code>/top</code>",
-    "• <code>/ai</code> تم‌ها",
-    "• <code>/fx</code> افکت‌ها",
+    "• <code>/ai</code> تم هوشمند",
+    "• <code>/themes</code> تم‌های من",
     "• <code>/vibe غروب دریا</code> تم دلخواه",
     "• روی استیکر ریپلای کن: <code>/save</code> ذخیره در پک شخصی",
     "• روی استیکر پک خودت ریپلای کن: <code>/delete</code> حذف" ,
     "• <code>/mypack</code> لینک پک · <code>/packcount</code> تعداد",
-    "• <code>/preview</code> · <code>/recolorpack</code> · <code>/challenge</code>",
+    "• <code>/recolorpack</code> · <code>/challenge</code>",
     "• عکس با کپشن <code>/photo</code> (ریپلای روی استیکر)",
     "",
     "ادمین‌ها: <code>/gsettings</code> · <code>/settheme</code> · <code>/addtogroup</code>",
@@ -846,8 +831,8 @@ export function buildGroupQuickPickerKeyboard(
     return {
       inline_keyboard: [
         [
-          btnSuccess("🎲 تصادفی", { callback_data: rndCb }),
-          btnGlass("🎨 تم‌ها", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }),
+          btnSuccess("🎨 تم‌ها", { callback_data: `th:${originKey}:0:s`.slice(0, 64) }),
+          btnGlass("🧠 تم هوشمند", { callback_data: `ai:menu:${originKey}`.slice(0, 64) }),
         ],
         [btnPrimary("✏️ استودیو", { url: studioUrl }), btnGlass("✖️ بستن", { callback_data: "nav:close" })],
       ],

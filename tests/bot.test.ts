@@ -64,6 +64,24 @@ describe("Telegram Mini App initData HMAC-SHA256 auth", () => {
     expect(await verifyTelegramInitData(raw, "999:WRONG_TOKEN", { nowSec: now + 5 })).toBeNull();
     expect(await verifyTelegramInitData(raw, TEST_TOKEN, { maxAgeSec: 60, nowSec: now + 120 })).toBeNull();
   });
+
+  it("caps API initData lifetime at one hour even when the environment requests 24 hours", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const stale = await signInitDataForTest(
+      {
+        auth_date: String(now - 2 * 60 * 60),
+        user: JSON.stringify({ id: 42, first_name: "Test" }),
+      },
+      TEST_TOKEN
+    );
+    const app = createApp();
+    const response = await app.request(
+      "https://api.tgsstudio.local/api/admin/status",
+      { headers: { Authorization: `tma ${stale}` } },
+      { ...TEST_ENV, INIT_DATA_MAX_AGE_SEC: "86400" }
+    );
+    expect(response.status).toBe(401);
+  });
 });
 
 describe("Sticker pack utilities", () => {

@@ -158,6 +158,7 @@ async function profileText(ctx: ExtrasContext, user: User): Promise<string> {
     rank.title,
     `⭐️ لول ${levelOf(player.points)}  •  ${player.points} / ${pointsForLevel(levelOf(player.points) + 1)}`,
     `📚 تم‌ها: ${ownedThemes(player.owned).length} از ${TOTAL_THEMES}`,
+    levelOf(player.points) >= 5 ? "🔓 رنگ‌سازی آزاد (/vibe و /c) باز است" : "🔒 رنگ‌سازی آزاد از لول ۵",
     "",
     ...RARITIES.map((r, i) => `${r.label}: ${player.counts[i]}`).reverse(),
     "",

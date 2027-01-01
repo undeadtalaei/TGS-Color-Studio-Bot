@@ -1,3 +1,4 @@
+import { gateShortcutButton, gateShortcutMessage } from "./shortcuts.js";
 import { handleGameCallback, handleGameMessage } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
 import { runPackTick } from "./pack-jobs.js";
@@ -2114,6 +2115,9 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
 
+        const lockedCb = await gateShortcutButton(extrasContext(env, new URL(c.req.url).origin), cq);
+        if (lockedCb) return c.json(lockedCb);
+
         if (data.startsWith("ws:")) {
           const parts = data.split(":"); const action = parts[1] || "";
           if (action === "compare") {
@@ -2995,6 +2999,9 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
       }
+
+      const locked = await gateShortcutMessage(extrasContext(env, new URL(c.req.url).origin), msg);
+      if (locked) return c.json(locked);
 
       const game = await handleGameMessage(extrasContext(env, new URL(c.req.url).origin), msg);
       if (game) return c.json(game);

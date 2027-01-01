@@ -1,5 +1,8 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
+## Free coloring unlocks at level 5 (src/shortcuts.ts)
+- /vibe, /c, /r, photo colors and their buttons are locked below level 5; AI pack themes stay open; ADMIN_IDS exempt.
+
 ## Theme collection (src/themes.ts)
 - "Effects" are now "themes": 200 in total, 4 free, the rest unlocked by /spin and level-ups. Buttons th/tu/tp. Old fx/preview/pack preset buttons open the collection. "تم هوشمند" is the only AI-analyzed entry.
 

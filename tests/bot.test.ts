@@ -792,7 +792,7 @@ describe("Bot UX v2.0.0 — Colored Glass Buttons, Single-Message Navigation & I
           },
         }),
       },
-      TEST_ENV
+      { ...TEST_ENV, ADMIN_IDS: "555001,777" } // free colors need level 5
     );
     expect(res.status).toBe(200);
     const json = (await res.json()) as { ok: boolean; handled: string; preset: string };

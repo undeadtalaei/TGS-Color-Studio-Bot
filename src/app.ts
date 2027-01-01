@@ -80,6 +80,9 @@ import {
   upsertGlobalTemplatesBatch,
 } from "./global-store.js";
 import { GroupSettingsManager } from "./group-store.js";
+import { buildAdminAnalyticsKeyboard, buildAdminAnalyticsReport, formatAdminSectionHtml, isBotAdminUser, type AdminReportSection } from "./admin-analytics.js";
+import { evaluateGroupPublishRequest as _evalGroupPublish, formatGroupJobStatusMessage as _fmtGroupJob, isGroupChatId as _isGroupChatId } from "./group-publish-readiness.js";
+void _evalGroupPublish; void _fmtGroupJob; void _isGroupChatId;
 import { PackProfileManager } from "./pack-store.js";
 import { analyzePackWithVision, bytesToBase64, guessImageMimeType, hasConfiguredGeminiKey,
   clearVisionCacheForPack,
@@ -1509,6 +1512,34 @@ export function createApp(options: CreateAppOptions = {}) {
             await deleteMessage(env.BOT_TOKEN, chatIdCb, msgIdCb, fetchImpl);
           }
           return c.json({ ok: true, handled: "nav_close" });
+        }
+
+        if (data.startsWith("adm_stats:")) {
+          if (isGroupCb || !isBotAdminUser(env, fromId)) {
+            await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id, text: "فقط ادمین در پی‌وی", showAlert: true }, fetchImpl);
+            return c.json({ ok: true, handled: "admin_stats_denied" });
+          }
+          const rawSec = data.slice("adm_stats:".length) as AdminReportSection;
+          const validSecs: AdminReportSection[] = ["overview", "users", "groups", "queue", "themes", "security", "export"];
+          const section: AdminReportSection = validSecs.includes(rawSec) ? rawSec : "overview";
+          const [gameData, jobs, profRes] = await Promise.all([
+            readGameData(env, fetchImpl).catch(() => ({ serial: 0, players: {} })),
+            publishJobManager.listJobs(env, fetchImpl).catch(() => []),
+            packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+          ]);
+          const report = buildAdminAnalyticsReport({
+            env,
+            gameData,
+            jobs,
+            learnedPacksCount: profRes.catalog.profiles.length,
+            knownPacksCount: profRes.catalog.profiles.length,
+            webhookActive: true,
+            cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+          });
+          const html = formatAdminSectionHtml(report, section);
+          await answerCallbackQuery(env.BOT_TOKEN, { callbackQueryId: cq.id }, fetchImpl);
+          await sendOrEdit(chatIdCb, msgIdCb, { text: html, replyMarkup: buildAdminAnalyticsKeyboard() }, threadIdCb);
+          return c.json({ ok: true, handled: "admin_stats_section", section });
         }
 
         if (data === "nav:home") {
@@ -3842,6 +3873,30 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         await sendMessage(env.BOT_TOKEN, chatId, screen.text, screen.replyMarkup, fetchImpl);
         return c.json({ ok: true, handled: "admin_panel" });
+      }
+
+      if (/^\/admin_stats(\s|@|$)/i.test(text)) {
+        if (isGroup || !isBotAdminUser(env, senderId)) {
+          await sendMessage(env.BOT_TOKEN, chatId, "⛔️ داشبورد آمار فقط برای ادمین در پی‌وی فعال است.", undefined, fetchImpl);
+          return c.json({ ok: true, handled: "admin_stats_denied" });
+        }
+        const [gameData, jobs, profRes] = await Promise.all([
+          readGameData(env, fetchImpl).catch(() => ({ serial: 0, players: {} })),
+          publishJobManager.listJobs(env, fetchImpl).catch(() => []),
+          packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
+        ]);
+        const report = buildAdminAnalyticsReport({
+          env,
+          gameData,
+          jobs,
+          learnedPacksCount: profRes.catalog.profiles.length,
+          knownPacksCount: profRes.catalog.profiles.length,
+          webhookActive: true,
+          cronConfigured: Boolean(env.PUBLISH_CRON_SECRET),
+        });
+        const html = formatAdminSectionHtml(report, "overview");
+        await sendMessage(env.BOT_TOKEN, chatId, html, buildAdminAnalyticsKeyboard(), fetchImpl);
+        return c.json({ ok: true, handled: "admin_stats" });
       }
 
       if (senderIsAdmin && /^\/packs(\s|@|$)/i.test(text)) {

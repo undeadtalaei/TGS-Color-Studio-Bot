@@ -1,5 +1,6 @@
 import { gateRetiredButton, redirectRetired } from "./shortcuts.js";
 import { panelFetch, splitOwner } from "./panels.js";
+import { saveRefusal } from "./save-guard.js";
 import { handleAnalysisCallback, handleAnalysisMessage, type AnalysisContext } from "./analysis-flow.js";
 import { handleGameCallback, handleGameMessage, updateGame } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
@@ -305,6 +306,11 @@ export function createApp(options: CreateAppOptions = {}) {
       if (!env.GITHUB_TOKEN) {
         await sendMessage(env.BOT_TOKEN, chatId, "⚠️ ذخیره‌سازی دائمی پک شخصی هنوز پیکربندی نشده است. اتصال ذخیره‌ساز GitHub ربات لازم است.", undefined, fetchImpl, replyOpts);
         return "personal_pack_storage_unavailable";
+      }
+      const refusal = options.legacyTools ? null : saveRefusal(msg, env.BOT_TOKEN);
+      if (refusal) {
+        await sendMessage(env.BOT_TOKEN, chatId, refusal, undefined, fetchImpl, replyOpts);
+        return "personal_pack_refused";
       }
       const format = replySticker.is_video ? "video" : replySticker.is_animated ? "animated" : "static";
       const item: UploadStickerItem = { fileId: replySticker.file_id, fileName: `${replySticker.file_unique_id}.${format === "video" ? "webm" : format === "animated" ? "tgs" : "webp"}`, emoji: replySticker.emoji || "✨", format };

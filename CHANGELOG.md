@@ -1,6 +1,9 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 
+## /save limits (src/save-guard.ts)
+- Only stickers the bot colored for the same user, within 60 seconds. Spin stickers now carry buttons so their owner is known.
+
 ## Pack analysis flow (src/analysis-flow.ts)
 - Admin: /analyze or 🧠 button -> analyze / edit by text reply -> before/after stickers -> save or reject. All themes use the saved profile. Everyone: ⚖️ compares with/without analysis (cmp:key:theme).
 

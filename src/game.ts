@@ -124,7 +124,7 @@ export async function spin(
 
   const { look, gifts } = claim;
   try {
-    await sendTheme(ctx, chat.id, threadId, source, look);
+    await sendTheme(ctx, chat.id, threadId, source, look, key);
   } catch {
     await updateGame(env, fetchImpl, (data) => void (data.players[String(user.id)] = claim.before));
     return "failed";

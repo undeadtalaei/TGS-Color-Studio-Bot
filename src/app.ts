@@ -217,6 +217,17 @@ export interface CreateAppOptions {
   legacyTools?: boolean;
   groupCooldownMs?: number;
   msgLockMs?: number;
+  apiRateLimitMax?: number;
+  apiRateLimitWindowMs?: number;
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 function getEnv(c: Context<{ Bindings: AppEnv; Variables: AppVariables }>): AppEnv {
@@ -482,9 +493,32 @@ export function createApp(options: CreateAppOptions = {}) {
   const reportedStickers = new Set<string>();
   const fxCooldown = new Map<number, number>();
   // Starts the next slice without waiting for it: the called function keeps running on its own.
+  const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const apiRateLimitMax = options.apiRateLimitMax ?? 120;
+  const apiRateLimitWindowMs = options.apiRateLimitWindowMs ?? 60_000;
+  const checkApiRateLimit = (key: string): number => {
+    if (apiRateLimitMax <= 0) return 0;
+    const now = Date.now();
+    const cur = apiRateBuckets.get(key);
+    if (!cur || cur.resetAt <= now) {
+      if (apiRateBuckets.size > 2000) apiRateBuckets.clear();
+      apiRateBuckets.set(key, { count: 1, resetAt: now + apiRateLimitWindowMs });
+      return 0;
+    }
+    if (cur.count >= apiRateLimitMax) {
+      return Math.max(1, Math.ceil((cur.resetAt - now) / 1000));
+    }
+    cur.count += 1;
+    return 0;
+  };
+
   const kickPackTick = async (env: AppEnv, origin: string): Promise<void> => {
+    const cronSecret = (env.PUBLISH_CRON_SECRET || env.WEBHOOK_SECRET || "").trim();
+    const headers: Record<string, string> = {};
+    if (cronSecret) headers["X-Cron-Secret"] = cronSecret;
     await fetchImpl(`${origin}/api/recolor/tick`, {
       method: "POST",
+      headers,
       signal: AbortSignal.timeout(1500),
     }).catch(() => undefined);
   };
@@ -684,7 +718,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ ok: false, error: "WEBHOOK_SECRET must be configured to use /setup" }, 500);
     }
     const provided = (c.req.query("secret") || c.req.header("X-Setup-Secret") || "").trim();
-    if (!provided || provided !== env.WEBHOOK_SECRET) {
+    if (!timingSafeEqualStr(provided, env.WEBHOOK_SECRET)) {
       return c.json({ ok: false, error: "Forbidden: invalid setup secret" }, 403);
     }
 
@@ -745,7 +779,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     {
       const providedSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token") || "";
-      if (providedSecret !== env.WEBHOOK_SECRET) {
+      if (!timingSafeEqualStr(providedSecret, env.WEBHOOK_SECRET)) {
         return c.json({ ok: false, error: "Forbidden: invalid webhook secret" }, 403);
       }
     }
@@ -4418,11 +4452,19 @@ export function createApp(options: CreateAppOptions = {}) {
     (method === "GET" || method === "POST") && (path === "/api/publish-jobs/tick" || path === "/api/cron/publish-tick" || path === "/api/recolor/tick");
 
   app.use("/api/*", async (c, next) => {
+    if (isCronTickPath(c.req.path, c.req.method)) {
+      return next();
+    }
+    const clientIp = (c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "anon").split(",")[0].trim();
     if (
       c.req.path === "/api/public/templates" ||
-      c.req.path === "/api/public/profiles" ||
-      isCronTickPath(c.req.path, c.req.method)
+      c.req.path === "/api/public/profiles"
     ) {
+      const retryAfter = checkApiRateLimit(`pub:${clientIp}`);
+      if (retryAfter > 0) {
+        c.header("Retry-After", String(retryAfter));
+        return c.json({ ok: false, error: "Too many requests" }, 429);
+      }
       return next();
     }
     const env = getEnv(c);
@@ -4437,6 +4479,11 @@ export function createApp(options: CreateAppOptions = {}) {
     const verified = await verifyTelegramInitData(initDataRaw, env.BOT_TOKEN, { maxAgeSec });
     if (!verified) {
       return c.json({ ok: false, error: "Unauthorized: invalid or expired Telegram initData" }, 401);
+    }
+    const retryAfter = checkApiRateLimit(`uid:${verified.user.id}`);
+    if (retryAfter > 0) {
+      c.header("Retry-After", String(retryAfter));
+      return c.json({ ok: false, error: "Too many requests" }, 429);
     }
     c.set("auth", verified);
     await next();
@@ -4544,6 +4591,7 @@ export function createApp(options: CreateAppOptions = {}) {
         headers: {
           "Content-Type": ct,
           "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
           "Access-Control-Allow-Origin": resolveCorsOrigin(c.req.header("Origin"), env.ALLOWED_ORIGINS || DEFAULT_ORIGIN),
           Vary: "Origin",
         },
@@ -4783,12 +4831,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const authorization = (c.req.header("Authorization") || "").trim();
     const bearer = /^Bearer\s+(.+)$/i.exec(authorization)?.[1] || "";
     const provided = (c.req.header("X-Cron-Secret") || bearer || c.req.query("secret") || "").trim();
-    if (!provided || provided.length !== expected.length) return false;
-    let diff = 0;
-    for (let i = 0; i < expected.length; i++) {
-      diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
-    }
-    return diff === 0;
+    return timingSafeEqualStr(provided, expected);
   };
 
   app.post("/api/publish-jobs", async (c) => {
@@ -4940,11 +4983,11 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const handlePublishJobsTick = async (c: Context<{ Bindings: AppEnv; Variables: AppVariables }>) => {
-    void kickPackTick(getEnv(c), new URL(c.req.url).origin).catch(() => undefined);
     const env = getEnv(c);
     if (!verifyCronSecret(c, env)) {
       return c.json({ ok: false, error: "Forbidden: invalid cron secret" }, 403);
     }
+    void kickPackTick(env, new URL(c.req.url).origin).catch(() => undefined);
 
     const { catalog } = await readGlobalCatalog(env, fetchImpl).catch(() => ({
       catalog: { version: 1, updatedAt: 0, templates: [] as GlobalTemplate[] },

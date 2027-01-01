@@ -173,7 +173,11 @@ export class PublishJobManager {
     attempt = 0
   ): Promise<{ job: PublishJob | null; persisted: boolean }> {
     const { store, sha } = await this.readStore(env, fetchImpl, true);
-    const nextJob = updater(store.jobs[jobId] || null);
+    const existing = store.jobs[jobId] || null;
+    const nextJob = updater(existing);
+    if (nextJob === existing) {
+      return { job: existing, persisted: false };
+    }
     const nextJobs = { ...store.jobs };
     if (nextJob) nextJobs[jobId] = { ...nextJob, updatedAt: Date.now() };
     else delete nextJobs[jobId];

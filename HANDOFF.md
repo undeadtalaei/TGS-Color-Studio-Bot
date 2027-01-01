@@ -225,3 +225,18 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - Branch `audit/hardening-2027-01-01` at `7439069dea4a9c936d145e9638b5bab4499d9306`.
 - PR #19 remains open/unmerged; no production deploy performed.
 - Remaining live verification item: checklist item #5 (register job, close Mini App, confirm DM delivery) and Vercel Preview log inspection.
+
+## Audit update — 2027-01-02 (Vercel Node 22 fix, API/queue hardening & full regression tests)
+
+- **Vercel Preview root cause & fix:** Git bisect across `main...audit/hardening-2027-01-01` pinpointed commit `f3a10c8abd` (`vitest@^5.1.2`, which requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`) as the first Vercel Preview failure. Added `"engines": { "node": "22.x" }` in `package.json`.
+- **Vercel routing fix:** Exported `DELETE = handle(app)` in `api/index.ts` so `DELETE /api/admin/templates/:id` works on Vercel Serverless Functions.
+- **API security (`src/app.ts`):**
+  - Added constant-time string comparison (`timingSafeEqualStr`) for `/setup`, `/webhook`, and `verifyCronSecret`.
+  - Moved `kickPackTick` in `handlePublishJobsTick` after `verifyCronSecret` and updated `kickPackTick` to pass `X-Cron-Secret`.
+  - Added configurable sliding-window rate limiter on `/api/*` (`429` + `Retry-After`) and `X-Content-Type-Options: nosniff` on `/api/me/avatar`.
+- **Queue & lease fencing (`src/publish-job-store.ts`, `src/publish-worker.ts`, `src/pack-jobs.ts`):**
+  - Short-circuited `PublishJobManager.mutateJob` when updater returns the existing reference unchanged (prevents redundant remote writes by fenced workers).
+  - Enforced pre-Telegram local lease expiry checks and `hasValidLease` fencing across completion, checkpoint, floodwait, and error transitions in `publish-worker.ts`.
+  - Added `leaseOwner` fencing in `pack-jobs.ts` (`runPackTick` + `work`).
+- **Regression tests (`tests/publish-worker-fencing.test.ts`):** Added Vitest suites covering worker lease fencing, unpersisted guard, DM failure rollback, challenge reveal rollback & payout idempotency, cron auth, body size cap (`413`), rate limiting (`429`), and `api/index.ts` `DELETE` export.
+- PR #19 and PR #5 remain unmerged; no production deployment performed.

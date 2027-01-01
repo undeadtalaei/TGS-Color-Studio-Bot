@@ -4730,7 +4730,7 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const body = await readRequestBodyLimited(c.req.raw, MAX_SINGLE_TGS_REQUEST_BYTES);
       if (!body) return c.json({ ok: false, error: "Upload exceeds the 96 KB request limit" }, 413);
-      fd = await new Response(body, { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
+      fd = await new Response(toArrayBuffer(body), { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
     } catch {
       return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
     }

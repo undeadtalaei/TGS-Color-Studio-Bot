@@ -152,3 +152,19 @@ This addendum supersedes the earlier statements above that the post-merge CI run
 - TypeScript typecheck passed in CI run #172. CI run #172 had 116/117 tests passing; the remaining group command fixture was corrected in commit `3beed196ef9b4fb290687ed178002945c07669ed`.
 - CI run #173 for that latest commit was still running at the last check. Do not claim the suite passes until it completes successfully.
 - Next: inspect run #173 logs; fix any remaining failures; review challenge recovery and queue/store concurrency; verify Telegram auth freshness; then review the complete PR diff. Keep PR #19 unmerged until all checks pass and the user explicitly authorizes merge/deploy.
+
+
+## Audit continuation addendum — 2027-01-02 (security hardening)
+
+This addendum supersedes the earlier branch/CI snapshot above; verify live refs before relying on any SHA.
+
+- Audit branch: `audit/hardening-2027-01-01`; latest code/test commit before this handoff update: `daf80cc75fbbd664bf0b07e653627c026d0c947a`.
+- PR #19 remains OPEN, DRAFT, and UNMERGED; base is `main`. No merge or deployment was performed.
+- CI run #175 for the original supplied head `79a03317972207b2361db4f2e9174068ec9ea185`: SUCCESS; 19 test files and 117/117 tests passed; typecheck passed.
+- CI run #175 dependency output: Vitest `5.1.2`; `npm audit` reported 0 vulnerabilities. Node was `22.24.0`. The repository has no committed `package-lock.json`; CI generates and uploads one as an artifact, so dependency resolution is not pinned in source control.
+- Security finding/fix: API initData age now defaults to 3600 seconds and is hard-capped at 3600 seconds even if `INIT_DATA_MAX_AGE_SEC` requests more. A route regression test rejects signed initData aged two hours when the environment asks for 86400 seconds.
+- Security finding/fix: Telegram `/webhook` now fails closed with HTTP 503 when `WEBHOOK_SECRET` is missing. A regression test covers this. Two older group-flow test fixtures were updated to supply the webhook secret explicitly.
+- CI run #176 (run ID `53198107962`) for commit `313720f0fab6a3a4d032825100b16640ce13e25f`: SUCCESS; 19 test files and 118/118 tests passed; typecheck and dependency audit passed.
+- CI run #177 (run ID `53198144328`) for commit `19e7b278baf1cf83ee30e589f34f13b230a75f53`: FAILURE; the two existing group `/ai` tests used webhook fixtures without `WEBHOOK_SECRET`. The production fail-closed behavior was retained; the fixtures were corrected in `daf80cc75fbbd664bf0b07e653627c026d0c947a`. CI for that corrected head must be checked before claiming the suite passes.
+- Additional audit items still open: review queue lease fencing/expiry under slow first-batch preparation; make challenge reveal/finish recovery robust against storage or Telegram failures; continue API/webhook payload and auth review; inspect all remaining PR diffs and tests.
+- Do not merge or deploy. Update this file again with the next verified CI result and exact new head SHA.

@@ -623,6 +623,7 @@ export function buildStickerActionKeyboard(params: {
   if (params.hasInstantRecolor && key) {
     rows.push([btnSuccess("🎨 تم‌ها", cb(`th:${key}:0:s`)), btnSuccess("🧠 تم هوشمند", cb(`ai:menu:${key}`))]);
     rows.push([btnPrimary("🎰 شانس امروز", cb(`sp:${key}`)), btnGlass("📦 کل پک", cb(`th:${key}:0:p`))]);
+    rows.push([btnGlass("🧠 تحلیل پک", cb(`an:${key}`))]);
   } else if (params.hasInstantRecolor) {
     rows.push([btnSuccess("🎲 رنگ تصادفی", cb("rc:random"))]);
   }

@@ -35,6 +35,11 @@ export async function redirectRetired(ctx: ExtrasContext, msg: TelegramMessage):
       messageThreadId: msg.message_thread_id,
     });
   }
+  // For bot admins the old /ai command opens the new analysis screen.
+  if (/^\/ai(@\w+)?(\s|$)/i.test(text) && (ctx.env?.ADMIN_IDS || "").split(",").some((id) => Number(id.trim()) === msg.from?.id)) {
+    msg.text = "/analyze";
+    return;
+  }
   if (locked || RETIRED_COMMAND.test(text)) {
     msg.photo = undefined;
     msg.caption = undefined;

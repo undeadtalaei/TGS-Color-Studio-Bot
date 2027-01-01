@@ -1,6 +1,9 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 
+## Pack analysis flow (src/analysis-flow.ts)
+- Admin: /analyze or 🧠 button -> analyze / edit by text reply -> before/after stickers -> save or reject. All themes use the saved profile. Everyone: ⚖️ compares with/without analysis (cmp:key:theme).
+
 ## Only the 200 themes; panels belong to their opener
 - Removed from use: AI theme sets (/ai), /vibe, /c, /r, photo colors, old galleries and inline templates (src/shortcuts.ts, src/panels.ts). Do not bring them back.
 - Free themes: sunset, sea, forest, night. Rainbow/disco are locked and recolor every color with no analysis.

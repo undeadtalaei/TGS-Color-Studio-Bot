@@ -188,7 +188,12 @@ async function sendTheme(ctx: ExtrasContext, chatId: number, threadId: number | 
   if (bytes.byteLength > 64 * 1024) bytes = await compressLottieToTgs(makeRainbowLottie(original, parts, { ...theme.style, lite: true }).lottie);
   if (bytes.byteLength > 64 * 1024) throw new Error("too large");
   const replyMarkup = key
-    ? { inline_keyboard: [[{ text: "🎨 تم‌ها", callback_data: `th:${key}:0:s` }, { text: "🎰 شانس امروز", callback_data: `sp:${key}` }]] }
+    ? {
+        inline_keyboard: [
+          [{ text: "🎨 تم‌ها", callback_data: `th:${key}:0:s` }, { text: "🎰 شانس امروز", callback_data: `sp:${key}` }],
+          [{ text: "⚖️ با / بدون تحلیل", callback_data: `cmp:${key}:${theme.id}` }, { text: "🧠 تحلیل", callback_data: `an:${key}` }],
+        ],
+      }
     : undefined;
   await sendSticker(env.BOT_TOKEN, { chatId, bytes, emoji: source.emoji || "✨", messageThreadId: threadId, replyMarkup }, fetchImpl);
 }
@@ -212,7 +217,7 @@ async function collection(ctx: ExtrasContext, user: User, key: string, page: num
     mode === "p" ? button("🖼 روی همین استیکر", `th:${key}:0:s`) : button("📦 روی کل پک", `th:${key}:0:p`),
     button("🎰 تم جدید", `sp:${key}`),
   ]);
-  rows.push([button("✖️ بستن", "nav:close")]);
+  rows.push([button("🧠 تحلیل پک", `an:${key}`), button("✖️ بستن", "nav:close")]);
   const text = [
     `🎨 <b>تم‌های ${escapeHtml(nameOf(user))}</b>${mode === "p" ? " (کل پک)" : ""}`,
     `باز شده: ${themes.length} از ${TOTAL_THEMES}  •  🔒 ${TOTAL_THEMES - themes.length}`,

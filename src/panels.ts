@@ -15,13 +15,16 @@ export function splitOwner(data: string): { data: string; owner: number | null }
 
 type Button = { callback_data?: string; url?: string; web_app?: { url: string } };
 
-export function cleanKeyboard(markup: any, chatId: number, actorId: number | undefined, keepStudio: boolean): any {
+export function cleanKeyboard(markup: any, chatId: number, actorId: number | undefined, keepStudio: boolean, isAdmin = false): any {
   if (!Array.isArray(markup?.inline_keyboard)) return markup;
   const rows = (markup.inline_keyboard as Button[][])
     .map((row) =>
       row
         .filter((b) => {
-          if (b.callback_data) return !RETIRED_BUTTON.test(b.callback_data);
+          if (b.callback_data) {
+            if (b.callback_data.startsWith("lrn:go:")) return false; // replaced by the analysis screen
+            return !RETIRED_BUTTON.test(b.callback_data) && (isAdmin || !b.callback_data.startsWith("an:"));
+          }
           const url = b.web_app?.url || b.url || "";
           return keepStudio || !(b.web_app || /startapp=|TGS-Color-Studio\//.test(url));
         })
@@ -36,7 +39,7 @@ export function cleanKeyboard(markup: any, chatId: number, actorId: number | und
 }
 
 export function panelFetch(base: FetchLike, actorId: number | undefined, isAdmin: boolean): FetchLike {
-  const clean = (markup: any, chatId: number) => cleanKeyboard(markup, chatId, actorId, isAdmin && chatId > 0);
+  const clean = (markup: any, chatId: number) => cleanKeyboard(markup, chatId, actorId, isAdmin && chatId > 0, isAdmin);
   return ((url: any, init?: any) => {
     const target = String(url);
     if (!target.includes("api.telegram.org") || !init?.body) return base(url, init);

@@ -1,5 +1,6 @@
 import { gateRetiredButton, redirectRetired } from "./shortcuts.js";
 import { panelFetch, splitOwner } from "./panels.js";
+import { handleAnalysisCallback, handleAnalysisMessage, type AnalysisContext } from "./analysis-flow.js";
 import { handleGameCallback, handleGameMessage, updateGame } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
 import { runPackTick } from "./pack-jobs.js";
@@ -959,6 +960,8 @@ export function createApp(options: CreateAppOptions = {}) {
       singleFileName?: string;
       singleThumbFileId?: string;
       learnedBy: string;
+      correctionText?: string;
+      baseProfile?: PackProfile;
     }): Promise<{
       profile: PackProfile;
       sampleLottie: Record<string, unknown>;
@@ -1077,8 +1080,9 @@ export function createApp(options: CreateAppOptions = {}) {
       if (hasConfiguredVisionProvider(env) && thumbImages.length > 0) {
         const vRes = await analyzePackWithVision({
           env,
-          profile: analyzed,
+          profile: params.baseProfile || analyzed,
           images: thumbImages,
+          correctionText: params.correctionText,
           isIsolatedColorMap: false,
           fetchImpl,
         });
@@ -1093,7 +1097,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // Preserve hand-tuned roles if re-opening an existing pack that wasn't just freshly vision-classified
       const existing = await packStore.findProfile(env, { setName: setNameFinal }, fetchImpl).catch(() => null);
-      if (existing && !analyzed.visionAnalyzed) {
+      if (params.correctionText && !thumbImages.length) visionNote = "این استیکر تصویر نمونه ندارد.";
+      if (existing && !analyzed.visionAnalyzed && !params.correctionText) {
         const oldRoleByHex = new Map(existing.parts.map((p) => [p.hex.toUpperCase(), p.role]));
         analyzed.parts = analyzed.parts.map((p) => ({
           ...p,
@@ -1104,6 +1109,18 @@ export function createApp(options: CreateAppOptions = {}) {
 
       return { profile: analyzed, sampleLottie: lotties[0], thumbImages, visionNote };
     };
+
+    const analysisContext = (): AnalysisContext => ({
+      ...extrasContext(env, new URL(c.req.url).origin),
+      fetchImpl,
+      isAdmin: (userId) => isAdminUser(env, userId),
+      findProfile: async (setName) => (await packStore.findProfile(env, { setName }, fetchImpl).catch(() => null)) || null,
+      saveProfile: async (profile) => {
+        await packStore.upsertProfile(env, profile, fetchImpl);
+        unmarkPackForgotten(profile.setName);
+      },
+      analyze: (params) => analyzePackForAdmin(params),
+    });
 
     const resolveProfileForOrigin = async (
       origin: StickerOriginRecord
@@ -1504,6 +1521,8 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.json({ ok: true, handled: "panel_not_yours" });
       }
       cq.data = panel.data;
+      const analysisCb = await handleAnalysisCallback(analysisContext(), cq);
+      if (analysisCb) return c.json(analysisCb);
       if (!options.legacyTools) {
         const retired = await gateRetiredButton({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, cq);
         if (retired) return c.json(retired);
@@ -2934,6 +2953,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const chatId = msg.chat.id;
     const threadId = msg.message_thread_id;
     if (!options.legacyTools) await redirectRetired({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, msg);
+    const analysisMsg = await handleAnalysisMessage(analysisContext(), msg);
+    if (analysisMsg) return c.json(analysisMsg);
     const inGroup = isGroupChat(msg.chat);
 
     try {

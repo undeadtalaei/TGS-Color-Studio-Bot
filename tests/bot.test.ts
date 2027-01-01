@@ -2118,7 +2118,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9001,
           message: {
@@ -2149,7 +2149,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9002,
           message: {
@@ -2179,7 +2179,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9003,
           message: {
@@ -2283,7 +2283,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9101,
           message: {
@@ -2312,7 +2312,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9102,
           callback_query: {
@@ -2333,7 +2333,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9103,
           callback_query: {
@@ -2355,7 +2355,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       "https://api.tgsstudio.local/webhook",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret" },
         body: JSON.stringify({
           update_id: 9104,
           callback_query: {

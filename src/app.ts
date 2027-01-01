@@ -142,6 +142,12 @@ const MAX_PUBLISH_JOBS_REQUEST_BYTES = 1024 * 1024;
 const MAX_VISION_REQUEST_BYTES = 1_600_000;
 
 /** Buffers a request only up to a strict cap; rejects oversized bodies even without Content-Length. */
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 async function readRequestBodyLimited(request: Request, maxBytes: number): Promise<Uint8Array | null> {
   const declared = request.headers.get("content-length");
   if (declared !== null) {
@@ -4548,7 +4554,7 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const body = await readRequestBodyLimited(c.req.raw, MAX_PUBLISH_REQUEST_BYTES);
       if (!body) return c.json({ ok: false, error: "Upload exceeds the 4 MB request limit" }, 413);
-      fd = await new Response(body, { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
+      fd = await new Response(toArrayBuffer(body), { headers: { "Content-Type": c.req.header("Content-Type") || "" } }).formData();
     } catch {
       return c.json({ ok: false, error: "Expected multipart/form-data payload" }, 400);
     }

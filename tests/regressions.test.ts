@@ -545,7 +545,7 @@ describe("pack publish fast single-shot & anti-stall", () => {
 });
 
 describe("background publish jobs queue routes", () => {
-  it("enforces cron secret on tick, enqueues job on POST, and polls status on GET", async () => {
+  it("enforces cron secret and rejects enqueue when durable storage is unavailable", async () => {
     const botToken = "123456:QUEUE_TEST_TOKEN";
     const env = { BOT_TOKEN: botToken, BOT_USERNAME: "QueueTestBot", PUBLISH_CRON_SECRET: "cron-secret-123" } as never;
     const app = createApp({ legacyTools: true, fetchImpl: (async () => Response.json({ ok: true, result: true })) as unknown as typeof fetch });
@@ -589,20 +589,10 @@ describe("background publish jobs queue routes", () => {
       },
       env
     );
-    expect(createRes.status).toBe(202);
-    const created = (await createRes.json()) as { ok: boolean; jobId: string; status: string };
-    expect(created.ok).toBe(true);
-    expect(created.status).toBe("queued");
-
-    const getRes = await app.request(
-      `https://api.local/api/publish-jobs/${created.jobId}`,
-      { headers: { Authorization: `tma ${initData}` } },
-      env
-    );
-    expect(getRes.status).toBe(200);
-    const getJson = (await getRes.json()) as { ok: boolean; job: { id: string; total: number } };
-    expect(getJson.job.id).toBe(created.jobId);
-    expect(getJson.job.total).toBe(1);
+    // Without GITHUB_TOKEN the queue cannot durably persist a job; never report a fake enqueue success.
+    expect(createRes.status).toBe(503);
+    const rejected = (await createRes.json()) as { ok: boolean; error?: string };
+    expect(rejected.ok).toBe(false);
   });
 });
 

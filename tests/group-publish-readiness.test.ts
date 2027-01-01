@@ -1,3 +1,4 @@
+import { it } from "vitest";
 import assert from "node:assert/strict";
 import {
   isGroupChatId,
@@ -52,3 +53,6 @@ const msg = formatGroupJobStatusMessage({
 });
 assert.ok(msg.includes("گروه"));
 assert.ok(msg.includes("duck_by_bot"));
+
+// The assertions above run on import; this registers the file as a vitest suite.
+it("assertions pass", () => {});

@@ -1,3 +1,4 @@
+import { it } from "vitest";
 import assert from "node:assert/strict";
 import {
   isBotAdminUser,
@@ -100,7 +101,7 @@ const report = buildAdminAnalyticsReport({
 
 assert.equal(report.overview.totalUsers, 2);
 assert.equal(report.overview.active24h, 1);
-assert.equal(report.overview.active7d, 2);
+assert.equal(report.overview.active7d, 1); // the second player was last seen 12 days ago
 assert.equal(report.overview.totalGroups, 2);
 assert.equal(report.queueHealth.totalFloods, 1);
 assert.equal(report.queueHealth.stuckJobs.length, 1);
@@ -109,3 +110,6 @@ const html = formatAdminSectionHtml(report, "overview");
 assert.ok(html.includes("داشبورد جامع ادمین"));
 const kb = buildAdminAnalyticsKeyboard();
 assert.ok(kb.inline_keyboard.length >= 3);
+
+// The assertions above run on import; this registers the file as a vitest suite.
+it("assertions pass", () => {});

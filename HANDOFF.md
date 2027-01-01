@@ -141,3 +141,14 @@ This addendum supersedes the earlier statements above that the post-merge CI run
 ## Current chat continuation prompt
 
 > Continue the TGS Color Studio Bot project at https://github.com/undeadtalaei/TGS-Color-Studio-Bot. PR #11 was squash-merged with explicit user authorization; merge commit: a9ca4e851cbba24db791b1aa8297399f8fc4275e. Post-merge GitHub Actions run #137 (52937493311) passed all steps including install, typecheck, and unit/route tests; Vercel status for that merge commit is SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/D8taBn5t3z9ou5rdc5BfQ9nx265H). HANDOFF commit 570c45079a9b799d91d98b7161740610966e70bb also has successful GitHub Actions run #138 (52937619751) and Vercel status SUCCESS (target https://vercel.com/celestial-daa8/tgs-color-studio-bot/5uCKzFsiRJ3BZ56Yq9nzPLeZGKJh). The Vercel status is a GitHub-reported check, not independent proof that the production domain or Telegram runtime works. Real Telegram private-chat and group smoke tests are still outstanding and require the user to test the bot and share results. Then audit invalid/whitespace-only AI_PROVIDER_ORDER handling, add regression tests before any production behavior change, and update HANDOFF.md. Preserve the working rules: inspect current state, don't duplicate completed work, and obtain explicit authorization before merging a new PR.
+
+
+## Audit continuation — 2027-01-02
+
+- Audit branch: `audit/hardening-2027-01-01`; latest commit: `3beed196ef9b4fb290687ed178002945c07669ed`.
+- Draft verification PR #19: https://github.com/undeadtalaei/TGS-Color-Studio-Bot/pull/19. No merge or deployment has been performed.
+- Audit changes include bounded TGS decompression/request sizes, queue idempotency and per-user lease handling, group-store fail-closed behavior, analytics corrections, and regression tests.
+- Vitest dependency was raised to `^5.1.2` to address critical advisories reported for the previous Vitest/Vite/Tinypool dependency tree. Verify the actual installed version and audit output in the latest CI run.
+- TypeScript typecheck passed in CI run #172. CI run #172 had 116/117 tests passing; the remaining group command fixture was corrected in commit `3beed196ef9b4fb290687ed178002945c07669ed`.
+- CI run #173 for that latest commit was still running at the last check. Do not claim the suite passes until it completes successfully.
+- Next: inspect run #173 logs; fix any remaining failures; review challenge recovery and queue/store concurrency; verify Telegram auth freshness; then review the complete PR diff. Keep PR #19 unmerged until all checks pass and the user explicitly authorizes merge/deploy.

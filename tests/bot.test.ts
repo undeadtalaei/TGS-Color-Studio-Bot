@@ -901,6 +901,9 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
 
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
+      if (url.includes("api.github.com") && url.includes("group-settings.json")) {
+        return new Response("Not Found", { status: 404 });
+      }
       if (url.includes("/getFile")) {
         return new Response(JSON.stringify({ ok: true, result: { file_id: "grp_stk", file_path: "stickers/g.tgs" } }), { status: 200 });
       }

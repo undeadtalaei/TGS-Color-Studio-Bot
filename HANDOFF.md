@@ -240,3 +240,11 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
   - Added `leaseOwner` fencing in `pack-jobs.ts` (`runPackTick` + `work`).
 - **Regression tests (`tests/publish-worker-fencing.test.ts`):** Added Vitest suites covering worker lease fencing, unpersisted guard, DM failure rollback, challenge reveal rollback & payout idempotency, cron auth, body size cap (`413`), rate limiting (`429`), and `api/index.ts` `DELETE` export.
 - PR #19 and PR #5 remain unmerged; no production deployment performed.
+
+## Final verified audit state — 2027-01-02 (CI + Vercel Preview green)
+
+- Commit `98c7a73081144a25e88e8b67e2b8d11c16cef62b`: moved `/api/public/*` rate-limiter middleware ahead of `/api/public/templates` and `/api/public/profiles` route handlers in `src/app.ts` after regression test Run #190 caught Hono middleware ordering.
+- Verified CI Run #191 (`53201709900`): `npm audit --audit-level=moderate` (`0 vulnerabilities`), `tsc --noEmit` (`success`), Vitest `20/20` test files, `130/130` tests passed.
+- Verified Vercel Preview deployment on `98c7a73081144a25e88e8b67e2b8d11c16cef62b`: `success` (`Deployment has completed`).
+- Paired Web App (`TGS-Color-Studio` @ `audit/hardening-2027-01-01`, commit `4928a12d3495c0f47063b00d803db539226f0f39`): QA Run #333 (`53200859630`) `success`.
+- PR #19 (Bot) and PR #5 (Web App) remain open and unmerged awaiting explicit user authorization. No production deploy performed.

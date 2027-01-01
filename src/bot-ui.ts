@@ -48,6 +48,8 @@ export function btnGlass(
 }
 
 export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
+  { command: "me", description: "🎴 کارت و امتیاز من" },
   { command: "start", description: "شروع" },
   { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
   { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
@@ -70,6 +72,9 @@ export const ADMIN_BOT_COMMANDS: TelegramBotCommand[] = [
 ];
 
 export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
+  { command: "me", description: "🎴 کارت و امتیاز من" },
+  { command: "top", description: "🏆 جدول گروه" },
   { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
   { command: "fx", description: "افکت‌ها (ریپلای روی استیکر)" },
   { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
@@ -334,6 +339,7 @@ export function buildHelpScreen(launchUrl: string): {
   const text = [
     "❓ <b>راهنما</b>",
     "",
+    "🎰 <code>/spin</code> شانس روزانه • <code>/me</code> کارت من",
     "۱. استیکر متحرک بفرست.",
     "۲. روی آن ریپلای کن: <code>/ai</code> برای تم‌ها، <code>/fx</code> برای افکت‌ها.",
     "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
@@ -631,6 +637,7 @@ export function buildStickerActionKeyboard(params: {
     const random = btnSuccess("🎲 رنگ تصادفی", cb(key ? `rc:orig:${key}:random` : "rc:random"));
     if (key) {
       rows.push([random, btnSuccess("🎨 تم‌ها", cb(`ai:menu:${key}`))]);
+      rows.push([btnPrimary("🎰 شانس امروز", cb(`sp:${key}`))]);
       rows.push([btnGlass("🎇 افکت‌ها", cb(`fx:${key}`)), btnGlass("📦 رنگ کل پک", cb(`pk:${key}:menu`))]);
     } else {
       rows.push([random]);
@@ -702,6 +709,7 @@ export function buildGroupHelpScreen(studioUrl: string): {
   const text = [
     "❓ <b>راهنمای گروه</b>",
     "",
+    "• <code>/spin</code> شانس روزانه • <code>/me</code> • <code>/top</code>",
     "• <code>/ai</code> تم‌ها",
     "• <code>/fx</code> افکت‌ها",
     "• <code>/vibe غروب دریا</code> تم دلخواه",

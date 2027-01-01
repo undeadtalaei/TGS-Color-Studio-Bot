@@ -1,5 +1,8 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
+## Color workshop game (src/game.ts)
+- /spin (once a day, 4 rarities, streaks), /me, group /top, ranks; scores in encrypted assets/game.json. Button: sp:<originKey>.
+
 ## /recolorpack no longer stalls
 - A GitHub Actions workflow in the data repo (.github/workflows/recolor-driver.yml) calls POST /api/recolor/tick until the queue is empty; the bot no longer chains its own calls.
 

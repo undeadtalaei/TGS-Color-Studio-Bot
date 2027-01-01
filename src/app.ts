@@ -1,3 +1,4 @@
+import { handleGameCallback, handleGameMessage } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
 import { runPackTick } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
@@ -2170,6 +2171,9 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "workspace_palette_applied", label: result.label });
           }
         }
+        const gameCb = await handleGameCallback(extrasContext(env, new URL(c.req.url).origin), cq);
+        if (gameCb) return c.json(gameCb);
+
         const extraCb = await handleExtrasCallback(extrasContext(env, new URL(c.req.url).origin), cq);
         if (extraCb) return c.json(extraCb);
 
@@ -2991,6 +2995,9 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
       }
+
+      const game = await handleGameMessage(extrasContext(env, new URL(c.req.url).origin), msg);
+      if (game) return c.json(game);
 
       const extra = await handleExtrasMessage(extrasContext(env, new URL(c.req.url).origin), msg);
       if (extra) return c.json(extra);

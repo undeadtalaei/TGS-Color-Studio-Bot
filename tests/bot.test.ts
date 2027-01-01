@@ -2111,7 +2111,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
     };
 
     const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
-    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot", WEBHOOK_SECRET: "test-webhook-secret" };
 
     // 1) /ai on known HotCherry sticker -> shows all 12 pure theme buttons without "گیلاس" or "اردک" prefix
     const rMenu = await app.request(
@@ -2276,7 +2276,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
     };
 
     const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
-    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
+    const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot", WEBHOOK_SECRET: "test-webhook-secret" };
 
     // 1) Admin runs /ai on unknown GreenFrogPack -> gets ai:learn button
     const rUnk = await app.request(

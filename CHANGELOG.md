@@ -2,6 +2,9 @@
 
 
 ## 2027-01-01
+- Group publish readiness: added `src/group-publish-readiness.ts` (group chat detection, admin/AI-only & level-5 HEX gating, compact group queue status messages) and unit tests.
+
+## 2027-01-01
 - Mini App lock: enforced level-5 gating on free color/HEX/photo controls in TGS-Color-Studio/index.html while keeping 4 free themes and AI pack themes open.
 - Synced Mini App/site (`TGS-Color-Studio/index.html`) with themes terminology (200 themes, 4 free) and level-5 free coloring gating status banner.
 ## Free coloring unlocks at level 5 (src/shortcuts.ts)

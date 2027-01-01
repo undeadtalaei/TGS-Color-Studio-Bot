@@ -4420,6 +4420,16 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  app.use("/api/public/*", async (c, next) => {
+    const clientIp = (c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "anon").split(",")[0].trim();
+    const retryAfter = checkApiRateLimit(`pub:${clientIp}`);
+    if (retryAfter > 0) {
+      c.header("Retry-After", String(retryAfter));
+      return c.json({ ok: false, error: "Too many requests" }, 429);
+    }
+    return next();
+  });
+
   app.get("/api/public/templates", async (c) => {
     const env = getEnv(c);
     try {
@@ -4455,16 +4465,10 @@ export function createApp(options: CreateAppOptions = {}) {
     if (isCronTickPath(c.req.path, c.req.method)) {
       return next();
     }
-    const clientIp = (c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "anon").split(",")[0].trim();
     if (
       c.req.path === "/api/public/templates" ||
       c.req.path === "/api/public/profiles"
     ) {
-      const retryAfter = checkApiRateLimit(`pub:${clientIp}`);
-      if (retryAfter > 0) {
-        c.header("Retry-After", String(retryAfter));
-        return c.json({ ok: false, error: "Too many requests" }, 429);
-      }
       return next();
     }
     const env = getEnv(c);

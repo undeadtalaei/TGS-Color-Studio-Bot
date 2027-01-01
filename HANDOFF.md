@@ -178,3 +178,16 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - CI workflow now also has a blocking `npm audit --audit-level=moderate` gate (the prior diagnostics step alone used `|| true` and could not fail the build). Its result must be verified on the subsequent workflow run.
 - The branch still has no committed `package-lock.json`. A generated lockfile artifact was downloaded and inspected; it records lockfileVersion 3 and Vitest 5.1.2. Deterministic lockfile adoption remains a recommended follow-up.
 - PR #19 remains draft/open/unmerged. No merge or deploy.
+
+
+## Latest CI gate verification — 2027-01-02
+
+- Current audit branch head: `d0a9b8c5e810c3ce7b34ef17fd57659571bb68c5`.
+- GitHub Actions run #181 (run ID `53198376330`) for this exact head: **SUCCESS**.
+  - Dependency installation completed.
+  - Diagnostic npm audit: 0 vulnerabilities.
+  - New blocking `npm audit --audit-level=moderate` step: SUCCESS; second audit output also reported 0 vulnerabilities.
+  - TypeScript typecheck: SUCCESS.
+  - Vitest `5.1.2`: 19 test files, 119/119 tests passed.
+- PR #19 remains draft/open/unmerged and no deployment was performed.
+- Remaining high-priority review: queue worker lease fencing and persistence after Telegram side effects; challenge payout/reveal recovery after partial failure; webhook request body size cap; complete API route review. Do not mark the audit complete yet.

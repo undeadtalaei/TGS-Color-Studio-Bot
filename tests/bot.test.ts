@@ -65,6 +65,16 @@ describe("Telegram Mini App initData HMAC-SHA256 auth", () => {
     expect(await verifyTelegramInitData(raw, TEST_TOKEN, { maxAgeSec: 60, nowSec: now + 120 })).toBeNull();
   });
 
+  it("rejects Telegram webhook updates when the webhook secret is not configured", async () => {
+    const app = createApp();
+    const response = await app.request(
+      "https://api.tgsstudio.local/webhook",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ update_id: 1 }) },
+      { ...TEST_ENV, WEBHOOK_SECRET: "" }
+    );
+    expect(response.status).toBe(503);
+  });
+
   it("caps API initData lifetime at one hour even when the environment requests 24 hours", async () => {
     const now = Math.floor(Date.now() / 1000);
     const stale = await signInitDataForTest(

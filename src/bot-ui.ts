@@ -52,9 +52,6 @@ export const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
   { command: "me", description: "🎴 کارت و امتیاز من" },
   { command: "start", description: "شروع" },
-  { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
-  { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
-  { command: "studio", description: "تم‌های من" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
   { command: "delete", description: "حذف استیکر از پک شخصی (ریپلای)" },
   { command: "mypack", description: "لینک پک استیکر شخصی" },
@@ -75,8 +72,6 @@ export const GROUP_BOT_COMMANDS: TelegramBotCommand[] = [
   { command: "spin", description: "🎰 شانس رنگ امروز (ریپلای)" },
   { command: "me", description: "🎴 کارت و امتیاز من" },
   { command: "top", description: "🏆 جدول گروه" },
-  { command: "ai", description: "تم‌ها (ریپلای روی استیکر)" },
-  { command: "vibe", description: "تم دلخواه، مثلاً /vibe غروب دریا" },
   { command: "save", description: "ذخیره استیکر در پک شخصی (ریپلای)" },
   { command: "delete", description: "حذف استیکر از پک شخصی (ریپلای)" },
   { command: "mypack", description: "لینک پک استیکر شخصی" },
@@ -339,12 +334,10 @@ export function buildHelpScreen(launchUrl: string): {
     "",
     "🎰 <code>/spin</code> شانس روزانه • <code>/me</code> کارت من",
     "۱. استیکر متحرک بفرست.",
-    "۲. روی آن ریپلای کن: <code>/ai</code> برای تم هوشمند، <code>/themes</code> برای تم‌ها.",
-    "۳. تم دلخواه: <code>/vibe غروب دریا</code>",
+    "۲. روی آن ریپلای کن: <code>/themes</code> برای تم‌ها و <code>/spin</code> برای شانس امروز.",
     "۴. روی هر استیکری ریپلای کن و <code>/save</code> بزن تا به پک شخصی‌ات اضافه شود.",
     "۵. برای حذف استیکر از پک، روی آن ریپلای کن و <code>/delete</code> بزن." ,
     "۶. <code>/mypack</code> لینک پک و <code>/packcount</code> تعداد استیکرها را نشان می‌دهد.",
-    "۷. عکس بفرست (ریپلای روی استیکر) تا رنگ‌هایش را بگیرد.",
   ].join("\n");
 
   return {
@@ -670,7 +663,7 @@ export function buildGroupWelcomeScreen(studioUrl: string): {
   const text = [
     "✨ <b>TGS Color Studio</b> آماده است",
     "",
-    "روی یک استیکر متحرک ریپلای کن: <code>/ai</code> برای تم هوشمند، <code>/themes</code> برای تم‌ها.",
+    "روی یک استیکر متحرک ریپلای کن: <code>/themes</code> برای تم‌ها و <code>/spin</code> برای شانس امروز.",
   ].join("\n");
 
   return {
@@ -695,14 +688,11 @@ export function buildGroupHelpScreen(studioUrl: string): {
     "❓ <b>راهنمای گروه</b>",
     "",
     "• <code>/spin</code> شانس روزانه • <code>/me</code> • <code>/top</code>",
-    "• <code>/ai</code> تم هوشمند",
     "• <code>/themes</code> تم‌های من",
-    "• <code>/vibe غروب دریا</code> تم دلخواه",
     "• روی استیکر ریپلای کن: <code>/save</code> ذخیره در پک شخصی",
     "• روی استیکر پک خودت ریپلای کن: <code>/delete</code> حذف" ,
     "• <code>/mypack</code> لینک پک · <code>/packcount</code> تعداد",
     "• <code>/recolorpack</code> · <code>/challenge</code>",
-    "• عکس با کپشن <code>/photo</code> (ریپلای روی استیکر)",
     "",
     "ادمین‌ها: <code>/gsettings</code> · <code>/settheme</code> · <code>/addtogroup</code>",
   ].join("\n");
@@ -896,7 +886,6 @@ export function buildAdminHomeScreen(params: {
     "",
     "<b>آموزش پک جدید:</b>",
     "• <code>/learn لینک_یا_اسم_پک</code> یا ریپلای <code>/learn</code> روی استیکر",
-    "• یا در گروه با ریپلای <code>/ai</code> روی هر استیکر جدید",
   ].join("\n");
 
   return {

@@ -1,56 +1,49 @@
 /**
- * Free-form coloring (/vibe, /c, /r, photo colors) would bypass the theme collection,
- * so players unlock it by level. AI-analyzed pack themes stay open to everyone.
+ * The 200-theme collection is the only way to color. Older tools (AI theme sets, free colors,
+ * old galleries) are retired here, and rainbow/disco work only once unlocked.
  */
 import type { ExtrasContext } from "./extras.js";
 import { updateGame } from "./game.js";
-import { levelOf, pointsForLevel } from "./themes.js";
 import { answerCallbackQuery, sendMessage } from "./telegram-api.js";
 import type { TelegramMessage } from "./types.js";
 
-export const SHORTCUT_LEVEL = 5;
+const RETIRED_COMMAND = /^\/(ai|vibe|generate|assistant|c|color|r|random|photo|pulse)(@\w+)?(\s|$)/i;
+export const RETIRED_BUTTON = /^(ai:|ws:|rc:|pkp:|nav:ducks|nav:tpl|gs:theme)/;
 
-export function isShortcutMessage(msg: TelegramMessage): boolean {
-  const text = (msg.text || msg.caption || "").trim();
-  if (/^\/(vibe|generate|assistant|c|color|r|random|photo)(@\w+)?(\s|$)/i.test(text)) return true;
-  // In private chats a photo replying to a sticker asks for its colors without any command.
-  return msg.chat.type === "private" && Boolean(msg.photo?.length && msg.reply_to_message?.sticker);
-}
-
-export function isShortcutButton(data: string): boolean {
-  if (/^(ws:apply|ws:applyid|pkp):/.test(data)) return true;
-  // rc:tpl buttons belong to the AI-analyzed themes and stay open.
-  return data.startsWith("rc:") && !/(^rc:|:)tpl:/.test(data);
-}
-
-/** The message to show when this player has not unlocked free coloring yet, otherwise null. */
-async function lockedNotice(ctx: ExtrasContext, userId: number): Promise<string | null> {
-  // Without a persistent store nobody could ever level up, so nothing is locked.
-  if (!ctx.env.GITHUB_TOKEN) return null;
-  if ((ctx.env.ADMIN_IDS || "").split(",").some((id) => Number(id.trim()) === userId)) return null;
-  let points: number;
+async function owns(ctx: ExtrasContext, userId: number, themeId: string): Promise<boolean> {
   try {
-    points = await updateGame(ctx.env, ctx.fetchImpl, (d) => d.players[String(userId)]?.points || 0, false);
+    return await updateGame(ctx.env, ctx.fetchImpl, (d) => Boolean(d.players[String(userId)]?.owned?.includes(themeId)), false);
   } catch {
-    return null; // a storage outage must not break coloring
+    return false;
   }
-  if (levelOf(points) >= SHORTCUT_LEVEL) return null;
-  return `🔒 رنگ‌سازی آزاد از لول ${SHORTCUT_LEVEL} باز می‌شه. تو لول ${levelOf(points)} هستی و ${pointsForLevel(SHORTCUT_LEVEL) - points} امتیاز مونده. هر روز /spin بزن!`;
 }
 
-export async function gateShortcutMessage(ctx: ExtrasContext, msg: TelegramMessage) {
-  if (!msg.from || !isShortcutMessage(msg)) return null;
-  if (msg.chat.type !== "private" && !(await ctx.groupEnabled(msg.chat.id, msg.chat.title))) return null;
-  const notice = await lockedNotice(ctx, msg.from.id);
-  if (!notice) return null;
-  await sendMessage(ctx.env.BOT_TOKEN, msg.chat.id, notice, undefined, ctx.fetchImpl, { replyToMessageId: msg.message_id, messageThreadId: msg.message_thread_id });
-  return { ok: true as const, handled: "shortcut_locked" };
+/** Rewrites retired commands into /themes (the game handler then shows the collection). */
+export async function redirectRetired(ctx: ExtrasContext, msg: TelegramMessage): Promise<void> {
+  const text = (msg.text || msg.caption || "").trim();
+  if (msg.chat.type === "private" && msg.photo?.length && msg.reply_to_message?.sticker) {
+    msg.photo = undefined;
+    msg.caption = undefined;
+    msg.text = "/themes";
+    return;
+  }
+  const animated = /^\/(rainbow|disco)(@\w+)?(\s|$)/i.exec(text);
+  const locked = animated && msg.from && !(await owns(ctx, msg.from.id, animated[1].toLowerCase()));
+  if (locked) {
+    await sendMessage(ctx.env.BOT_TOKEN, msg.chat.id, "🔒 این تم هنوز برات باز نشده؛ با /spin جمعش کن.", undefined, ctx.fetchImpl, {
+      replyToMessageId: msg.message_id,
+      messageThreadId: msg.message_thread_id,
+    });
+  }
+  if (locked || RETIRED_COMMAND.test(text)) {
+    msg.photo = undefined;
+    msg.caption = undefined;
+    msg.text = locked ? "" : "/themes";
+  }
 }
 
-export async function gateShortcutButton(ctx: ExtrasContext, cq: { id: string; data?: string; from: { id: number } }) {
-  if (!isShortcutButton(cq.data || "")) return null;
-  const notice = await lockedNotice(ctx, cq.from.id);
-  if (!notice) return null;
-  await answerCallbackQuery(ctx.env.BOT_TOKEN, { callbackQueryId: cq.id, text: notice, showAlert: true }, ctx.fetchImpl).catch(() => undefined);
-  return { ok: true as const, handled: "shortcut_locked" };
+export async function gateRetiredButton(ctx: ExtrasContext, cq: { id: string; data?: string }) {
+  if (!RETIRED_BUTTON.test(cq.data || "")) return null;
+  await answerCallbackQuery(ctx.env.BOT_TOKEN, { callbackQueryId: cq.id, text: "این بخش برداشته شده. تم‌ها: /themes", showAlert: true }, ctx.fetchImpl).catch(() => undefined);
+  return { ok: true as const, handled: "retired_button" };
 }

@@ -162,7 +162,7 @@ describe("HTTP API & Webhook routes", () => {
       return new Response(JSON.stringify({ ok: false, description: `Unexpected URL: ${url}` }), { status: 404 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const now = Math.floor(Date.now() / 1000);
     const initData = await signInitDataForTest(
       { auth_date: String(now), user: JSON.stringify({ id: 555001, first_name: "Taha" }) },
@@ -456,7 +456,7 @@ describe("Admin Mode & Global Templates (v1.3.0)", () => {
       });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const hookHeaders = {
       "Content-Type": "application/json",
       "X-Telegram-Bot-Api-Secret-Token": "super-secret-hook",
@@ -584,7 +584,7 @@ describe("GET /api/me/avatar profile photo proxy", () => {
       return new Response(JSON.stringify({ ok: false }), { status: 404 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const now = Math.floor(Date.now() / 1000);
     const initData = await signInitDataForTest(
       { auth_date: String(now), user: JSON.stringify({ id: 555001, first_name: "Taha" }) },
@@ -609,7 +609,7 @@ describe("GET /api/me/avatar profile photo proxy", () => {
         headers: { "Content-Type": "application/json" },
       });
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const now = Math.floor(Date.now() / 1000);
     const initData = await signInitDataForTest(
       { auth_date: String(now), user: JSON.stringify({ id: 555001, first_name: "Taha" }) },
@@ -665,7 +665,7 @@ describe("Bot UX v2.0.0 — Colored Glass Buttons, Single-Message Navigation & I
       });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const startRes = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
@@ -758,7 +758,7 @@ describe("Bot UX v2.0.0 — Colored Glass Buttons, Single-Message Navigation & I
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const res = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
@@ -811,7 +811,7 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
       apiCalls++;
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const res = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
@@ -844,7 +844,7 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
       calls.push({ method, body });
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const res = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
@@ -920,7 +920,7 @@ describe("Group & Supergroup Mode Phase 1 (v2.1.0)", () => {
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 10000 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 10000 });
     const reqPayload = {
       update_id: 952,
       message: {
@@ -1057,7 +1057,7 @@ describe("Group & Supergroup Mode Phase 2 (v2.2.0) — /gsettings, /settheme & C
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
     const postWh = (payload: Record<string, unknown>) =>
       app.request(
         "https://api.tgsstudio.local/webhook",
@@ -1191,7 +1191,7 @@ describe("Group & Supergroup Mode Phase 2 (v2.2.0) — /gsettings, /settheme & C
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0, groupCooldownMs: 0 });
     const postWh = (payload: Record<string, unknown>) =>
       app.request(
         "https://api.tgsstudio.local/webhook",
@@ -1397,7 +1397,7 @@ describe("Pack Anatomy Brain & Natural Recoloring (v2.3.0)", () => {
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const postWh = (payload: Record<string, unknown>) =>
       app.request(
         "https://api.tgsstudio.local/webhook",
@@ -1587,7 +1587,7 @@ describe("Pack-Exclusive Specialized Templates Generator (v2.4.0)", () => {
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const postWh = (payload: Record<string, unknown>) =>
       app.request(
         "https://api.tgsstudio.local/webhook",
@@ -1764,7 +1764,7 @@ describe("Vision Auto-Anatomy Engine (v2.5.0) — Gemini Vision + Isolated Color
     };
 
     const envWithVision = { ...TEST_ENV, GEMINI_API_KEY: "test_gemini_key_123" };
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const res = await app.request(
       "https://api.tgsstudio.local/webhook",
       {
@@ -1844,7 +1844,7 @@ describe("Vision Auto-Anatomy Engine (v2.5.0) — Gemini Vision + Isolated Color
     };
 
     const envWithVision = { ...TEST_ENV, GEMINI_API_KEY: "test_gemini_key_123" };
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const nowSec = Math.floor(Date.now() / 1000);
     const adminInit = await signInitDataForTest(
       { user: JSON.stringify({ id: 555001, first_name: "Taha", username: "UndeadTalaei" }), auth_date: String(nowSec) },
@@ -2070,7 +2070,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
     const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
 
     // 1) /ai on known HotCherry sticker -> shows all 12 pure theme buttons without "گیلاس" or "اردک" prefix
@@ -2235,7 +2235,7 @@ describe("v3.0.0 Overhaul — /ai Group Flow, Source-of-Truth, Pure Theme Names,
       return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
     };
 
-    const app = createApp({ fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, groupCooldownMs: 0, msgLockMs: 0 });
     const env = { BOT_TOKEN: "test-token", BOT_USERNAME: "TGSColorStudioBot" };
 
     // 1) Admin runs /ai on unknown GreenFrogPack -> gets ai:learn button

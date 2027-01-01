@@ -100,7 +100,10 @@ export function makeRainbowLottie(
     return undefined;
   };
 
+  // Rainbow and disco paint every single color, whatever the pack analysis says.
+  const everything = !style.palette && !style.pulse;
   const keeps = (rgb: number[]): boolean => {
+    if (everything) return false;
     const hex = toHex(rgb);
     const part = findPart(rgb);
     const grey = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]) < 0.12;
@@ -165,6 +168,13 @@ export function makeRainbowLottie(
       }
     : null;
   const paint = (rgb: number[], t: number, isStroke: boolean): number[] => {
+    if (everything) {
+      const at = style.disco ? Math.floor(((t + offset - start) / span) * 6) / 6 : (t + offset - start) / span;
+      // One shared hue; white, black and grey get color too, and outlines stay darker.
+      const level = Math.min(0.72, Math.max(0.22, lightness(rgb))) * (isStroke ? 0.65 : 1);
+      const chroma = 0.9 * Math.min(level, 1 - level);
+      return rotate([level + chroma, level - chroma, level - chroma], 360 * at);
+    }
     const part = findPart(rgb);
     const outline = Boolean(part?.isOutline) || (isStroke && part?.role !== "body");
     const factor = outline ? Math.min(1, (bodyLightness * 0.68) / (lightness(rgb) || 1)) : 1;

@@ -1,6 +1,11 @@
 # Changelog (notes for anyone, human or AI, working on this bot)
 
 
+## Only the 200 themes; panels belong to their opener
+- Removed from use: AI theme sets (/ai), /vibe, /c, /r, photo colors, old galleries and inline templates (src/shortcuts.ts, src/panels.ts). Do not bring them back.
+- Free themes: sunset, sea, forest, night. Rainbow/disco are locked and recolor every color with no analysis.
+- Group buttons carry the opener id (data~id).
+
 ## 2027-01-01
 - Admin DM analytics: added `src/admin-analytics.ts` (overview, users, groups, queue health, themes, security/env warnings, JSON export, and inline keyboard) plus unit tests and docs.
 

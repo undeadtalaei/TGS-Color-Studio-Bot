@@ -56,5 +56,6 @@ describe("theme buttons", () => {
     expect((await handleGameCallback(ctx, tap("tu:k:sea")))?.handled).toBe("theme_applied");
     expect(sent).toContain("sendSticker");
     expect((await handleGameCallback(ctx, tap("fxr:k:neon")))?.handled).toBe("themes_list");
+    expect((await handleGameCallback(ctx, tap("tu:k:rainbow")))?.handled).toBe("theme_locked");
   });
 });

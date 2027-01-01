@@ -1,5 +1,6 @@
-import { gateShortcutButton, gateShortcutMessage } from "./shortcuts.js";
-import { handleGameCallback, handleGameMessage } from "./game.js";
+import { gateRetiredButton, redirectRetired } from "./shortcuts.js";
+import { panelFetch, splitOwner } from "./panels.js";
+import { handleGameCallback, handleGameMessage, updateGame } from "./game.js";
 import { readSourceLink, sourceLink } from "./card-source.js";
 import { runPackTick } from "./pack-jobs.js";
 import { handleExtrasCallback, handleExtrasMessage, type ExtrasContext } from "./extras.js";
@@ -140,6 +141,8 @@ type AppVariables = {
 export interface CreateAppOptions {
   fetchImpl?: FetchLike;
   floodPaceMs?: number;
+  /** Keeps the retired coloring tools reachable; used by their older tests only. */
+  legacyTools?: boolean;
   groupCooldownMs?: number;
   msgLockMs?: number;
 }
@@ -277,6 +280,7 @@ function formatTemplateSummaryHtml(tpl: GlobalTemplate): string {
 
 export function createApp(options: CreateAppOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const baseFetch = fetchImpl;
   const floodPaceMs = options.floodPaceMs ?? 420;
   const groupCooldownMs = options.groupCooldownMs ?? 8000;
   const msgLockMs = options.msgLockMs ?? 2500;
@@ -666,6 +670,10 @@ export function createApp(options: CreateAppOptions = {}) {
     } catch {
       return c.json({ ok: false, error: "Invalid JSON update" }, 400);
     }
+
+    const actorId = update.callback_query?.from?.id ?? update.message?.from?.id;
+    // Shadows the app-wide fetch so every panel sent while handling this update is cleaned and owned.
+    const fetchImpl = options.legacyTools ? baseFetch : panelFetch(baseFetch, actorId, isAdminUser(env, actorId));
 
     const reqOrigin = new URL(c.req.url).origin;
     const apiOrigin = (env.PUBLIC_API_URL || reqOrigin).replace(/\/+$/, "");
@@ -1490,6 +1498,16 @@ export function createApp(options: CreateAppOptions = {}) {
     // ---- 3. Callback Queries (Private + Group-Safe Menus & Instant Recolor) ----
     if (update.callback_query?.id) {
       const cq = update.callback_query;
+      const panel = splitOwner(String(cq.data || ""));
+      if (panel.owner !== null && panel.owner !== cq.from?.id) {
+        await safeAnswerCallback(cq.id, { text: "این پنل مال تو نیست 🙂 خودت /themes بزن.", showAlert: true });
+        return c.json({ ok: true, handled: "panel_not_yours" });
+      }
+      cq.data = panel.data;
+      if (!options.legacyTools) {
+        const retired = await gateRetiredButton({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, cq);
+        if (retired) return c.json(retired);
+      }
       const data = String(cq.data || "");
       const fromId = cq.from?.id;
       const chatIdCb = cq.message?.chat?.id || fromId;
@@ -1523,8 +1541,8 @@ export function createApp(options: CreateAppOptions = {}) {
           const validSecs: AdminReportSection[] = ["overview", "users", "groups", "queue", "themes", "security", "export"];
           const section: AdminReportSection = validSecs.includes(rawSec) ? rawSec : "overview";
           const [gameData, jobs, profRes] = await Promise.all([
-            readGameData(env, fetchImpl).catch(() => ({ serial: 0, players: {} })),
-            publishJobManager.listJobs(env, fetchImpl).catch(() => []),
+            updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
+            publishJobStore.listJobs(env, fetchImpl).catch(() => []),
             packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
           ]);
           const report = buildAdminAnalyticsReport({
@@ -2146,9 +2164,6 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
 
-        const lockedCb = await gateShortcutButton(extrasContext(env, new URL(c.req.url).origin), cq);
-        if (lockedCb) return c.json(lockedCb);
-
         if (data.startsWith("ws:")) {
           const parts = data.split(":"); const action = parts[1] || "";
           if (action === "compare") {
@@ -2206,10 +2221,10 @@ export function createApp(options: CreateAppOptions = {}) {
             return c.json({ ok: true, handled: "workspace_palette_applied", label: result.label });
           }
         }
-        const gameCb = await handleGameCallback(extrasContext(env, new URL(c.req.url).origin), cq);
+        const gameCb = await handleGameCallback({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, cq);
         if (gameCb) return c.json(gameCb);
 
-        const extraCb = await handleExtrasCallback(extrasContext(env, new URL(c.req.url).origin), cq);
+        const extraCb = await handleExtrasCallback({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, cq);
         if (extraCb) return c.json(extraCb);
 
         if (data.startsWith("fx:") || data.startsWith("fxr:")) {
@@ -2918,6 +2933,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const chatId = msg.chat.id;
     const threadId = msg.message_thread_id;
+    if (!options.legacyTools) await redirectRetired({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, msg);
     const inGroup = isGroupChat(msg.chat);
 
     try {
@@ -3031,13 +3047,10 @@ export function createApp(options: CreateAppOptions = {}) {
         return c.json({ ok: true, handled: "ai_feedback_applied", set_name: correctedProfile.setName, generated_count: correctedTemplates.length });
       }
 
-      const locked = await gateShortcutMessage(extrasContext(env, new URL(c.req.url).origin), msg);
-      if (locked) return c.json(locked);
-
-      const game = await handleGameMessage(extrasContext(env, new URL(c.req.url).origin), msg);
+      const game = await handleGameMessage({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, msg);
       if (game) return c.json(game);
 
-      const extra = await handleExtrasMessage(extrasContext(env, new URL(c.req.url).origin), msg);
+      const extra = await handleExtrasMessage({ ...extrasContext(env, new URL(c.req.url).origin), fetchImpl }, msg);
       if (extra) return c.json(extra);
 
       // ==== Extras (/rainbow, /vibe), same behaviour in private and group chats ====
@@ -3876,13 +3889,13 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (/^\/admin_stats(\s|@|$)/i.test(text)) {
-        if (isGroup || !isBotAdminUser(env, senderId)) {
+        if (inGroup || !isBotAdminUser(env, senderId)) {
           await sendMessage(env.BOT_TOKEN, chatId, "⛔️ داشبورد آمار فقط برای ادمین در پی‌وی فعال است.", undefined, fetchImpl);
           return c.json({ ok: true, handled: "admin_stats_denied" });
         }
         const [gameData, jobs, profRes] = await Promise.all([
-          readGameData(env, fetchImpl).catch(() => ({ serial: 0, players: {} })),
-          publishJobManager.listJobs(env, fetchImpl).catch(() => []),
+          updateGame(env, fetchImpl, (d) => d, false).catch(() => ({ serial: 0, players: {} })),
+          publishJobStore.listJobs(env, fetchImpl).catch(() => []),
           packStore.readCatalog(env, fetchImpl, false).catch(() => ({ catalog: { profiles: [] } })),
         ]);
         const report = buildAdminAnalyticsReport({

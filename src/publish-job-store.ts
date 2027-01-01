@@ -215,6 +215,11 @@ export class PublishJobManager {
     );
   }
 
+  async listJobs(env: AppEnv, fetchImpl: FetchLike = fetch): Promise<PublishJob[]> {
+    const { store } = await this.readStore(env, fetchImpl, false);
+    return Object.values(store.jobs);
+  }
+
   async getJob(env: AppEnv, jobId: string, fetchImpl: FetchLike = fetch): Promise<PublishJob | null> {
     const { store } = await this.readStore(env, fetchImpl, false);
     return store.jobs[jobId] || null;

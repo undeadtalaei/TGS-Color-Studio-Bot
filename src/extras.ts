@@ -211,10 +211,8 @@ async function challenge(ctx: ExtrasContext, msg: TelegramMessage, arg: string) 
     const board = await challenges.update(env, day, chatId, (b) => ({ ...b }), fetchImpl, false);
     if (Object.values(board).some((e) => e.userId === userId)) return await say("امروز شرکت کردی؛ فردا با موضوع جدید برگرد 🙂");
     await sendChatAction(env.BOT_TOKEN, chatId, "choose_sticker", fetchImpl, threadId);
-    // Free-text ideas go to AI only when the group lets this member use it.
-    const idea = arg && (await ctx.mayUseAi(chatId, userId, msg.chat.title)) ? `${topic}. ${arg}` : topic;
-    const palettes = await askVibePalettes(env, idea, fetchImpl);
-    const palette = palettes[userId % (palettes.length || 1)] || PALETTES[userId % PALETTES.length].style.palette!;
+    // Challenge entries use the free themes, so nothing locked leaks through.
+    const palette = PALETTES.filter((p) => ["sunset", "sea", "forest", "night"].includes(p.id))[userId % 4].style.palette!;
     const recolored = makeRainbowLottie(await loadLottie(ctx, source.fileId), await ctx.partsFor(source.setName), { palette }).lottie;
     const sent = await sendSticker(
       env.BOT_TOKEN,

@@ -31,14 +31,16 @@ const palette = (name: string, n: number, rarity: number): VibePalette => {
 };
 
 const FREE: Theme[] = [
-  { id: "rainbow", name: "🌈 رنگین‌کمون", rarity: 1, style: {}, free: true },
-  { id: "disco", name: "🪩 دیسکو", rarity: 1, style: { disco: true }, free: true },
+  { id: "rainbow", name: "🌈 رنگین‌کمون", rarity: 1, style: {} },
+  { id: "disco", name: "🪩 دیسکو", rarity: 1, style: { disco: true } },
+  { id: "forest", name: "🌿 جنگل", rarity: 0, free: true, style: { palette: { name: "جنگل", body: "#5DBB4F", outline: "#1F5A32", accent: "#FFC94A", light: "#DDF7B5" } } },
+  { id: "night", name: "🌌 کهکشان", rarity: 0, free: true, style: { palette: { name: "کهکشان", body: "#5B4BD6", outline: "#1B1446", accent: "#FF5FA2", light: "#9FE8FF" } } },
   { id: "sunset", name: "🌇 غروب", rarity: 0, free: true, style: { palette: { name: "غروب", body: "#FF7A3D", outline: "#8A2C4A", accent: "#FFD166", light: "#FFE8B0" } } },
   { id: "sea", name: "🌊 دریا", rarity: 0, free: true, style: { palette: { name: "دریا", body: "#21C1C9", outline: "#0B4F71", accent: "#FFD27F", light: "#C8F7F5" } } },
 ];
 
 /** Rarer themes move: still, breathing, waving, then blinking legends. */
-const GENERATED: Theme[] = [106, 54, 28, 8].flatMap((count, rarity, all) => {
+const GENERATED: Theme[] = [106, 52, 28, 8].flatMap((count, rarity, all) => {
   const before = all.slice(0, rarity).reduce((a, b) => a + b, 0);
   return Array.from({ length: count }, (_, i) => {
     const n = before + i;

@@ -152,15 +152,15 @@ describe("color report", () => {
 });
 
 describe("rainbow", () => {
-  it("animates colored shapes, loops seamlessly and leaves eye whites alone", () => {
+  it("animates colored shapes, loops seamlessly and paints every color, white included", () => {
     const fill = (k: number[]) => ({ ty: "fl", c: { a: 0, k } });
     const input = { ip: 0, op: 180, layers: [{ shapes: [fill([1, 0, 0, 1]), fill([1, 1, 1, 1])] }] };
     const out = makeRainbowLottie(input).lottie as { layers: Array<{ shapes: Array<{ c: { a: number; k: any[] } }> }> };
     const [red, white] = out.layers[0].shapes;
     expect(red.c.a).toBe(1);
     expect(red.c.k[12].s).toEqual(red.c.k[0].s);
-    expect(red.c.k[4].s).toEqual([0, 1, 0, 1]);
-    expect(white.c.a).toBe(0);
+    expect(red.c.k[4].s).toEqual([0.05, 0.95, 0.05, 1]);
+    expect(white.c.a).toBe(1);
   });
 });
 
@@ -172,7 +172,7 @@ describe("rainbow body", () => {
     const [g, a] = (out.lottie as any).layers[0].shapes;
     expect(out.mutations).toBe(2);
     expect(g.g.k.a).toBe(1);
-    expect(g.g.k.k[4].s.slice(1, 4)).toEqual([0, 1, 0]);
+    expect(g.g.k.k[4].s.slice(1, 4)).toEqual([0.05, 0.95, 0.05]);
     expect(a.c.k.length).toBeGreaterThan(2);
     expect(a.c.k[4].s).not.toEqual(a.c.k[0].s);
   });
@@ -217,7 +217,7 @@ describe("vibe and disco", () => {
   const fill = (k: number[]) => ({ ty: "fl", c: { a: 0, k } });
   const sticker = () => ({ ip: 0, op: 180, layers: [{ shapes: [fill([1, 0.69, 0.09, 1]), fill([1, 1, 1, 1])] }] });
 
-  it("applies a static palette and leaves eye whites alone", () => {
+  it("applies a static palette and paints every color, white included", () => {
     const palette = { name: "x", body: "#0000FF", outline: "#000066", accent: "#00FF00", light: "#CCCCFF" };
     const [body, white] = (makeRainbowLottie(sticker(), [], { palette }).lottie as any).layers[0].shapes;
     expect(body.c.a).toBe(0);
@@ -401,7 +401,7 @@ describe("backend hardening regressions", () => {
     );
     expect(JSON.stringify(screen.replyMarkup)).toContain("adm:ask:cpt_global_test_1:0");
 
-    const app = createApp({
+    const app = createApp({ legacyTools: true,
       fetchImpl: (async (url: string) => {
         if (String(url).includes("/getUserProfilePhotos")) {
           return Response.json({ ok: true, result: { total_count: 1, photos: [[{ file_id: "p1", file_unique_id: "u1", width: 200, height: 200 }]] } });
@@ -433,7 +433,7 @@ describe("pack publish fast single-shot & anti-stall", () => {
       return Response.json({ ok: true, result: true });
     }) as unknown as typeof fetch;
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const botToken = "123456:TEST_PUBLISH_TOKEN";
     const initData = await signInitDataForTest(
       { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
@@ -478,7 +478,7 @@ describe("pack publish fast single-shot & anti-stall", () => {
       return Response.json({ ok: true, result: true });
     }) as unknown as typeof fetch;
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const botToken = "123456:TEST_PUBLISH_TOKEN";
     const initData = await signInitDataForTest(
       { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
@@ -519,7 +519,7 @@ describe("pack publish fast single-shot & anti-stall", () => {
       return Response.json({ ok: true, result: true });
     }) as unknown as typeof fetch;
 
-    const app = createApp({ fetchImpl: mockFetch, floodPaceMs: 0 });
+    const app = createApp({ legacyTools: true, fetchImpl: mockFetch, floodPaceMs: 0 });
     const botToken = "123456:TEST_PUBLISH_TOKEN";
     const initData = await signInitDataForTest(
       { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 777001, first_name: "Taha" }) },
@@ -548,7 +548,7 @@ describe("background publish jobs queue routes", () => {
   it("enforces cron secret on tick, enqueues job on POST, and polls status on GET", async () => {
     const botToken = "123456:QUEUE_TEST_TOKEN";
     const env = { BOT_TOKEN: botToken, BOT_USERNAME: "QueueTestBot", PUBLISH_CRON_SECRET: "cron-secret-123" } as never;
-    const app = createApp({ fetchImpl: (async () => Response.json({ ok: true, result: true })) as unknown as typeof fetch });
+    const app = createApp({ legacyTools: true, fetchImpl: (async () => Response.json({ ok: true, result: true })) as unknown as typeof fetch });
 
     const badTick = await app.request("https://api.local/api/publish-jobs/tick", { method: "POST" }, env);
     expect(badTick.status).toBe(403);

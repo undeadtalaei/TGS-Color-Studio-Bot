@@ -255,3 +255,5 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - Added `src/soroush-adapter.ts` (API base resolver, constant-time webhook secret check, payload normalizer, `sendSoroushMessage`).
 - Wired `GET /soroush/status` and `POST /webhook/soroush` in `src/app.ts`, added `SOROUSH_BOT_TOKEN`, `SOROUSH_API_BASE`, and `SOROUSH_WEBHOOK_SECRET` to `AppEnv`, and updated `vercel.json` rewrites.
 - Added `tests/soroush-adapter.test.ts`.
+
+- Updated Soroush Plus adapter default base to `https://api.splus.ir` with `/bot<token>/METHOD_NAME` formatting and nested `Update.message` normalization.

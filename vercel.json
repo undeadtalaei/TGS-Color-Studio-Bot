@@ -29,6 +29,14 @@
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
+    },
+    {
+      "source": "/webhook/soroush",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/soroush/status",
+      "destination": "/api/index"
     }
   ],
   "schedules": {

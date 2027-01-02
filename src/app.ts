@@ -1,4 +1,11 @@
 import { gateRetiredButton, redirectRetired } from "./shortcuts.js";
+import {
+  extractSoroushText,
+  normalizeSoroushUpdate,
+  resolveSoroushApiBase,
+  sendSoroushMessage,
+  verifySoroushWebhookToken,
+} from "./soroush-adapter.js";
 import { panelFetch, splitOwner } from "./panels.js";
 import { saveRefusal } from "./save-guard.js";
 import { handleChallengeCallback, handleChallengeMessage, tickChallenges, type ChallengeContext } from "./challenge.js";
@@ -716,8 +723,76 @@ export function createApp(options: CreateAppOptions = {}) {
       ok: true,
       service: "tgs-color-studio-bot",
       configured: Boolean(env.BOT_TOKEN),
+      soroush_configured: Boolean(env.SOROUSH_BOT_TOKEN),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get("/soroush/status", (c) => {
+    const env = getEnv(c);
+    return c.json({
+      ok: true,
+      platform: "soroush-plus",
+      configured: Boolean(env.SOROUSH_BOT_TOKEN),
+      api_base: resolveSoroushApiBase(env),
+      webhook_path: "/webhook/soroush",
+      sticker_pack_api_supported: false,
+      note: "Adapter scaffold ready; set SOROUSH_BOT_TOKEN and SOROUSH_API_BASE in Vercel env.",
+    });
+  });
+
+  app.post("/webhook/soroush", async (c) => {
+    const env = getEnv(c);
+    if (!env.SOROUSH_BOT_TOKEN) {
+      return c.json({ ok: false, error: "SOROUSH_BOT_TOKEN is not configured" }, 503);
+    }
+    if (env.SOROUSH_WEBHOOK_SECRET) {
+      const provided =
+        c.req.header("X-Soroush-Token") ||
+        c.req.header("X-Webhook-Secret") ||
+        c.req.query("secret") ||
+        "";
+      if (!verifySoroushWebhookToken(provided, env.SOROUSH_WEBHOOK_SECRET)) {
+        return c.json({ ok: false, error: "Forbidden: invalid soroush webhook secret" }, 403);
+      }
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const normalized = normalizeSoroushUpdate(rawBody);
+    const chatId = normalized?.message?.chat.id;
+    const text =
+      normalized?.message?.text ||
+      (rawBody && typeof rawBody === "object"
+        ? extractSoroushText(rawBody as Record<string, unknown>)
+        : "");
+
+    if (!chatId) {
+      return c.json({ ok: true, ignored: true, reason: "missing_chat_id" });
+    }
+
+    const replyText =
+      /^\/start\b/i.test(text)
+        ? "🎨 به TGS Color Studio در سروش پلاس خوش آمدی! هستهٔ ربات روی سرور فعاله؛ برای ساخت پک استیکر تلگرامی از مینی‌اپ/ربات تلگرام استفاده کن."
+        : /^\/help\b/i.test(text)
+          ? "راهنمای سروش پلاس: /start • /help • /status (آداپتور اولیه فعال است؛ بخش استیکرساز اختصاصی تلگرام در سروش پلاس غیرفعال است)."
+          : "پیام شما در آداپتور سروش پلاس دریافت شد. نسخهٔ کامل استیکر و پک فعلاً روی تلگرام فعال است.";
+
+    const sent = await sendSoroushMessage(env, { chatId, text: replyText }, fetchImpl).catch(() => ({
+      ok: false,
+      status: 502,
+    }));
+
+    return c.json({
+      ok: sent.ok,
+      platform: "soroush-plus",
+      forwarded_status: sent.status,
+    }, sent.ok ? 200 : 502);
   });
 
 

@@ -248,3 +248,10 @@ This addendum supersedes the earlier branch/CI snapshot above; verify live refs 
 - Verified Vercel Preview deployment on `98c7a73081144a25e88e8b67e2b8d11c16cef62b`: `success` (`Deployment has completed`).
 - Paired Web App (`TGS-Color-Studio` @ `audit/hardening-2027-01-01`, commit `4928a12d3495c0f47063b00d803db539226f0f39`): QA Run #333 (`53200859630`) `success`.
 - PR #19 (Bot) and PR #5 (Web App) remain open and unmerged awaiting explicit user authorization. No production deploy performed.
+
+## Soroush Plus port scaffold — 2027-01-02 (`port/soroush-plus`)
+
+- Created branch `port/soroush-plus` from `main` so Telegram production remains untouched.
+- Added `src/soroush-adapter.ts` (API base resolver, constant-time webhook secret check, payload normalizer, `sendSoroushMessage`).
+- Wired `GET /soroush/status` and `POST /webhook/soroush` in `src/app.ts`, added `SOROUSH_BOT_TOKEN`, `SOROUSH_API_BASE`, and `SOROUSH_WEBHOOK_SECRET` to `AppEnv`, and updated `vercel.json` rewrites.
+- Added `tests/soroush-adapter.test.ts`.

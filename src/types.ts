@@ -18,6 +18,9 @@ export interface AppEnv {
   OPENROUTER_API_KEY?: string;
   OPENROUTER_VISION_MODEL?: string;
   AI_PROVIDER_ORDER?: string;
+  SOROUSH_BOT_TOKEN?: string;
+  SOROUSH_API_BASE?: string;
+  SOROUSH_WEBHOOK_SECRET?: string;
 }
 
 export interface TelegramUser {

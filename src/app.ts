@@ -699,6 +699,17 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // Reachability check only: can this host talk to Soroush Plus? Sends no token.
+  app.get("/splus-ping", async (c) => {
+    const started = Date.now();
+    try {
+      const res = await baseFetch("https://api.splus.ir/bot0:ping/getMe", { signal: AbortSignal.timeout(9000) });
+      return c.json({ reachable: true, status: res.status, ms: Date.now() - started });
+    } catch (err) {
+      return c.json({ reachable: false, error: err instanceof Error ? err.name : "unknown", ms: Date.now() - started });
+    }
+  });
+
   app.get("/health", (c) => {
     const env = getEnv(c);
     return c.json({
